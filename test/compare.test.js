@@ -25,6 +25,31 @@ test('quality regression cannot satisfy floor despite lower duration', () => {
   assert.equal(compareRuns(input).splits['held-out'].qualityFloorMet, false);
 });
 
+test('quality floor uses the comparison clock for both verification timestamps', () => {
+  const input = fixture();
+  const verifiedAt = Date.parse(input.pairs[0].baseline.measurement.verifiedAt);
+  assert.equal(compareRuns(input, { now: verifiedAt }).splits['held-out'].qualityFloorMet, true);
+  for (const variant of ['baseline', 'candidate']) {
+    const future = structuredClone(input);
+    future.pairs[0][variant].measurement.verifiedAt = new Date(verifiedAt + 1).toISOString();
+    const result = compareRuns(future, { now: verifiedAt });
+    assert.equal(result.valid, true);
+    assert.equal(result.splits['held-out'].qualityFloorMet, false);
+    assert.deepEqual(result.splits['held-out'].metrics.retry_count, { status: 'available', baseline: 1, candidate: 3, delta: 2 });
+    assert.equal(compareRuns(future, { now: verifiedAt + 1 }).splits['held-out'].qualityFloorMet, true);
+  }
+  assert.equal(compareRuns(input, { now: verifiedAt - 1 }).splits['held-out'].qualityFloorMet, false);
+  const farFuture = structuredClone(input);
+  farFuture.pairs[0].candidate.measurement.verifiedAt = '9999-01-01T00:00:00.000Z';
+  assert.equal(compareRuns(farFuture).splits['held-out'].qualityFloorMet, false);
+});
+
+test('rejects invalid comparison clocks and options', () => {
+  for (const options of [null, [], { now: -1 }, { now: NaN }, { now: Infinity }, { now: 1.5 }, { now: '0' }, { other: 1 }]) {
+    assert.equal(compareRuns(fixture(), options).valid, false);
+  }
+});
+
 test('rejects mismatched artifacts, leakage, duplicate runs, bad telemetry and open payloads', () => {
   for (const mutate of [
     (x) => { x.pairs[0].candidate.lineage.artifactPointer = 'different'; },

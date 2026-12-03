@@ -5,9 +5,14 @@ const object = (value) => value !== null && typeof value === 'object' && !Array.
 const id = (value) => typeof value === 'string' && /^[A-Za-z0-9][A-Za-z0-9._-]{0,127}$/u.test(value);
 
 // This reports observations, not statistical significance or permission to roll out.
-export function compareRuns(input) {
+export function compareRuns(input, options = {}) {
   const diagnostics = [];
   const reject = (path, message) => diagnostics.push({ path, message });
+  if (!object(options) || Object.keys(options).some((key) => key !== 'now')) {
+    return { valid: false, diagnostics: [{ path: '$options', message: 'Expected an options object containing only now.' }] };
+  }
+  const now = options.now === undefined ? Date.now() : options.now;
+  if (!Number.isSafeInteger(now) || now < 0) reject('$options.now', 'Expected a non-negative epoch-millisecond integer.');
   const closed = (value, keys, path) => {
     if (!object(value)) { reject(path, 'Expected an object.'); return false; }
     for (const key of Object.keys(value)) if (!keys.includes(key)) reject(`${path}.${key}`, 'Unknown field.');
@@ -46,7 +51,7 @@ export function compareRuns(input) {
     identities.add(identity);
   }
   if (diagnostics.length) return { valid: false, diagnostics };
-  const quality = (run) => run.result === 'succeeded' && run.measurement?.status === 'met' && run.checks.every((check) => check.result === 'pass') && input.requiredChecks.every((name) => run.checks.filter((check) => check.name === name && check.result === 'pass').length === 1);
+  const quality = (run) => run.result === 'succeeded' && run.measurement?.status === 'met' && Date.parse(run.measurement.verifiedAt) <= now && run.checks.every((check) => check.result === 'pass') && input.requiredChecks.every((name) => run.checks.filter((check) => check.name === name && check.result === 'pass').length === 1);
   const splits = {};
   for (const split of ['train', 'held-out']) {
     const pairs = input.pairs.filter((pair) => pair.split === split);
