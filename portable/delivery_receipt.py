@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Read-only v1 delivery gate for one local file and independently retained scope."""
+"""Read-only delivery gate for one local file and independently retained scope."""
 
 import argparse
 import hashlib
@@ -75,7 +75,7 @@ def artifact_digest(path):
         return sha.hexdigest()
 
 
-def assess(plan, plan_sha, receipt, source_sha, candidate_sha):
+def assess_v1(plan, plan_sha, receipt, source_sha, candidate_sha):
     require(isinstance(plan, dict), "plan must be an object")
     require(isinstance(receipt, dict), "receipt must be an object")
     require(type(plan.get("version")) is int and plan["version"] == 1, "unsupported plan version")
@@ -124,12 +124,59 @@ def assess(plan, plan_sha, receipt, source_sha, candidate_sha):
     return state, remaining
 
 
+def assess(plan, plan_sha, receipt, source_sha, candidate_sha, request_sha=None):
+    """Version 2 freezes requirements and acceptance, not the working strategy."""
+    require(isinstance(plan, dict) and isinstance(receipt, dict), "plan and receipt must be objects")
+    if type(plan.get("version")) is int and plan["version"] == 1:
+        return assess_v1(plan, plan_sha, receipt, source_sha, candidate_sha)
+    require(type(plan.get("version")) is int and plan["version"] == 2, "unsupported plan version")
+    require(set(plan) == {"version", "goal", "baseline", "reference", "source_sha256",
+                          "request_sha256", "requirements", "acceptance"},
+            "v2 plan has missing or unsupported fields")
+    require(type(receipt.get("version")) is int and receipt["version"] == 2, "unsupported receipt version")
+    require(request_sha is not None and plan.get("request_sha256") == request_sha,
+            "original request missing or differs from plan")
+    requirements = plan.get("requirements")
+    require(isinstance(requirements, dict) and 1 <= len(requirements) <= 24,
+            "plan must define between one and 24 requirements")
+    categories = {"explicit", "inherited", "inferred", "assumption", "optional"}
+    for key, item in requirements.items():
+        require(identifier(key) and isinstance(item, dict) and set(item) == {"category", "text"}
+                and isinstance(item.get("category"), str) and item["category"] in categories
+                and string(item.get("text")),
+                "requirements need an ID, category and description")
+    require(any(item["category"] == "explicit" for item in requirements.values()),
+            "plan needs an explicit requirement")
+    acceptance = plan.get("acceptance")
+    require(isinstance(acceptance, dict) and 1 <= len(acceptance) <= 24,
+            "plan must define between one and 24 acceptance checks")
+    for key, item in acceptance.items():
+        require(identifier(key) and isinstance(item, dict) and set(item) == {"description", "requirements"}
+                and string(item.get("description")) and isinstance(item.get("requirements"), list)
+                and 1 <= len(item["requirements"]) <= 24
+                and all(identifier(ref) and ref in requirements for ref in item["requirements"])
+                and len(set(item["requirements"])) == len(item["requirements"]),
+                "acceptance checks need a description and unique known requirements")
+    covered = {ref for item in acceptance.values() for ref in item["requirements"]}
+    require(all(key in covered for key, item in requirements.items()
+                if item["category"] in {"explicit", "inherited", "inferred"}),
+            "every non-optional requirement needs an acceptance check")
+    require(string(receipt.get("strategy")), "receipt needs the current strategy")
+    # Reuse v1 candidate, check, and state gates. The strategy is deliberately
+    # outside the independently anchored plan; this does not validate its merit.
+    projected_plan = dict(plan, version=1, approach="v2 strategy in receipt",
+                          required={k: v["description"] for k, v in acceptance.items()})
+    projected_receipt = dict(receipt, version=1)
+    return assess_v1(projected_plan, plan_sha, projected_receipt, source_sha, candidate_sha)
+
+
 def main(*, suffix=None, legacy=False):
     cli = argparse.ArgumentParser(description=__doc__)
     cli.add_argument("--plan", type=Path, required=True)
     cli.add_argument("--receipt", type=Path, required=True)
     cli.add_argument("--source", type=Path, required=suffix is not None)
     cli.add_argument("--candidate", type=Path, required=True)
+    cli.add_argument("--request", type=Path, help="exact original request bytes; required for v2")
     cli.add_argument("--require-complete", action="store_true")
     cli.add_argument("--expected-plan-sha256", required=not legacy,
                      help="original digest retained independently before candidate work")
@@ -146,7 +193,8 @@ def main(*, suffix=None, legacy=False):
                     f"expected saved {suffix} candidate and source")
         source_sha = artifact_digest(args.source) if args.source else None
         candidate_sha = artifact_digest(args.candidate)
-        state, remaining = assess(plan, plan_sha, receipt, source_sha, candidate_sha)
+        request_sha = artifact_digest(args.request) if args.request else None
+        state, remaining = assess(plan, plan_sha, receipt, source_sha, candidate_sha, request_sha)
         require(not args.require_complete or state == "complete",
                 "not complete: " + ", ".join(remaining))
     except (OSError, ValueError, RecursionError) as exc:

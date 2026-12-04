@@ -69,6 +69,103 @@ class Delivery(unittest.TestCase):
         original.write_text("replacement")
         self.assertNotEqual(self.invoke("--source", original).returncode, 0)
 
+    def v2(self):
+        request = self.root / "request.txt"
+        request.write_bytes(b"Create a printable inventory.\n")
+        self.spec = dict(version=2, goal="printable inventory", baseline="no report",
+                         reference="approved count", source_sha256=None,
+                         request_sha256=digest(request),
+                         requirements={"inventory": {"category": "explicit", "text": "Create inventory"},
+                                       "printable": {"category": "inferred", "text": "Readable print output"}},
+                         acceptance={"count": {"description": "Read the second row",
+                                                 "requirements": ["inventory", "printable"]}})
+        self.plan.write_text(json.dumps(self.spec))
+        self.anchor = self.record["plan_sha256"] = digest(self.plan)
+        self.record.update(version=2, strategy="generate csv")
+        return request
+
+    def test_v2_unrelated_domain_and_revised_strategy(self):
+        request = self.v2()
+        self.assertEqual(self.invoke("--request", request, "--require-complete").returncode, 0)
+        self.record["strategy"] = "correct the CSV by hand"
+        self.assertEqual(self.invoke("--request", request, "--require-complete").returncode, 0)
+
+    def test_v2_request_anchor_and_candidate_are_required(self):
+        request = self.v2()
+        self.assertNotEqual(self.invoke().returncode, 0)
+        request.write_bytes(b"Create a printable inventory.")
+        self.assertIn("original request", self.invoke("--request", request).stderr)
+        request.write_bytes(b"Create a printable inventory.\n")
+        self.asset.write_text("name,qty\napple,2\n")
+        self.assertIn("different candidate", self.invoke("--request", request).stderr)
+
+    def test_v2_cannot_rewrite_acceptance_or_drop_required_checks(self):
+        request = self.v2()
+        self.spec["acceptance"]["count"]["description"] = "Only check file exists"
+        self.plan.write_text(json.dumps(self.spec))
+        self.record["plan_sha256"] = digest(self.plan)
+        self.assertIn("independently frozen digest", self.invoke("--request", request).stderr)
+
+    def test_v2_rejects_bad_requirement_or_unknown_reference(self):
+        request = self.v2()
+        for broken in ("category", "reference"):
+            if broken == "category":
+                self.spec["requirements"]["inventory"]["category"] = []
+            else:
+                self.spec["requirements"]["inventory"]["category"] = "explicit"
+                self.spec["acceptance"]["count"]["requirements"] = ["missing"]
+            self.plan.write_text(json.dumps(self.spec))
+            self.anchor = self.record["plan_sha256"] = digest(self.plan)
+            self.assertNotEqual(self.invoke("--request", request).returncode, 0)
+
+    def test_v2_does_not_omit_a_required_requirement(self):
+        request = self.v2()
+        self.spec["acceptance"]["count"]["requirements"] = ["inventory"]
+        self.plan.write_text(json.dumps(self.spec))
+        self.anchor = self.record["plan_sha256"] = digest(self.plan)
+        self.assertIn("every non-optional requirement", self.invoke("--request", request).stderr)
+
+    def test_v2_refuses_legacy_or_unknown_plan_fields(self):
+        request = self.v2()
+        for field in ("required", "approach", "unknown"):
+            self.spec[field] = "ambiguous"
+            self.plan.write_text(json.dumps(self.spec))
+            self.anchor = self.record["plan_sha256"] = digest(self.plan)
+            self.assertIn("unsupported fields", self.invoke("--request", request).stderr)
+            del self.spec[field]
+
+    def test_v2_repair_source_bound_and_required(self):
+        request = self.v2()
+        source = self.root / "source.csv"
+        source.write_bytes(b"name,qty\napple,0\n")
+        self.spec["source_sha256"] = digest(source)
+        self.plan.write_text(json.dumps(self.spec))
+        self.anchor = self.record["plan_sha256"] = digest(self.plan)
+        self.assertEqual(self.invoke("--request", request, "--source", source).returncode, 0)
+        self.assertNotEqual(self.invoke("--request", request).returncode, 0)
+        source.write_bytes(b"name,qty\napple,2\n")
+        self.assertIn("different source", self.invoke("--request", request, "--source", source).stderr)
+
+    def test_v2_rejects_wrong_receipt_version_and_stale_check(self):
+        request = self.v2()
+        self.record["version"] = 1
+        self.assertIn("unsupported receipt version", self.invoke("--request", request).stderr)
+        self.record["version"] = 2
+        self.record["checks"]["count"]["candidate_sha256"] = "a" * 64
+        self.assertIn("proof belongs to another candidate", self.invoke("--request", request).stderr)
+
+    def test_v2_checkpoint_and_blocked_require_remaining_work(self):
+        request = self.v2()
+        self.record.update(state="checkpoint", next_action="Verify the second row")
+        self.record["checks"]["count"] = dict(status="unverified", evidence="not yet read")
+        self.assertEqual(self.invoke("--request", request).returncode, 0)
+        self.assertNotEqual(self.invoke("--request", request, "--require-complete").returncode, 0)
+        self.record.update(state="blocked", blocker=dict(reason="source unavailable", attempted="searched",
+                                                           resume_when="source restored"))
+        self.assertEqual(self.invoke("--request", request).returncode, 0)
+        self.record["blocker"].pop("attempted")
+        self.assertIn("blocked receipt needs", self.invoke("--request", request).stderr)
+
 
 if __name__ == "__main__":
     unittest.main()

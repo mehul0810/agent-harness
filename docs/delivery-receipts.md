@@ -43,3 +43,31 @@ Supply `--source original.pdf` for a repair. Omit `--require-complete` to inspec
 a legitimate checkpoint. Exit 0 means a consistent record of the requested
 state, not proof of visual fidelity, authentic observations, asset lineage,
 automatic resumption, release authority or who retained the anchor.
+
+## Optional request-bound version 2
+
+For substantial tasks, retain the exact nonempty original request bytes in a
+private file and independently freeze the plan digest before candidate work.
+Version 2 replaces `approach` and `required` in the plan with:
+
+```json
+{"request_sha256":"<sha256 of exact request bytes>","requirements":{"schedule":{"category":"explicit","text":"Produce a printable schedule"},"page-size":{"category":"inherited","text":"Use the approved page size"}},"acceptance":{"pagination":{"description":"No rows cropped at approved page size","requirements":["schedule","page-size"]}}}
+```
+
+Keep the v1 plan fields `goal`, `baseline`, `reference`, `source_sha256` and
+set `version` to 2. The v2 plan permits only these fields and the three shown
+above; v1 `required`, `approach` or unknown fields are rejected rather than
+silently ignored. Each requirement has one of `explicit`, `inherited`,
+`inferred`, `assumption` or `optional`; every explicit, inherited or inferred
+requirement must be referenced by at least one acceptance check. IDs are
+stable, bounded, and distinct. The v2 receipt uses the existing state, checks
+and digest fields, `version: 2`, and a nonempty `strategy` that can change
+without changing the frozen acceptance plan. Pass `--request request.txt`
+on every check. The original request must match the hash in the anchored plan.
+
+This is an opt-in record validator, not an intent extractor, scheduler, host
+hook, semantic evaluator or proof that requirements were faithfully inferred.
+It does not authenticate who preserved the request or anchor. A changed
+candidate still invalidates bound check rows; changed scope needs an explicitly
+superseding plan and separately retained anchor. Existing v1 callers remain
+unchanged.
