@@ -9,3 +9,5 @@ git diff --check
 ```
 
 The full local gate includes unit tests, examples, compatibility and self-validation. Use `npm test` for unit-only iterations. Hosted CI is supplemental.
+
+Full tests also require Python 3 (stdlib).

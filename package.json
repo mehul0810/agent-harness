@@ -18,6 +18,7 @@
   "files": [
     "bin",
     "src",
+    "portable/delivery_receipt.py",
     "schemas",
     "examples",
     "docs",
@@ -30,7 +31,7 @@
   "scripts": {
     "test": "node --test",
     "validate:self": "node bin/agent-harness.js validate --config agent-harness.config.json",
-    "check": "node --test && node scripts/check-examples.js && npm run validate:self"
+    "check": "node --test && node scripts/check-examples.js && npm run validate:self && python3 -B test/delivery_receipt_test.py"
   },
   "devDependencies": {
     "ajv": "8.20.0"
