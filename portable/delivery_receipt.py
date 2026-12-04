@@ -175,14 +175,23 @@ def main(*, suffix=None, legacy=False):
     cli = argparse.ArgumentParser(description=__doc__)
     cli.add_argument("--plan", type=Path, required=True)
     cli.add_argument("--receipt", type=Path, required=True)
-    cli.add_argument("--source", type=Path, required=suffix is not None)
+    if suffix:
+        source_options = cli.add_mutually_exclusive_group()
+        source_options.add_argument("--source", type=Path)
+        source_options.add_argument("--new-asset", action="store_true")
+    else:
+        cli.add_argument("--source", type=Path)
     cli.add_argument("--candidate", type=Path, required=True)
     cli.add_argument("--request", type=Path, help="exact original request bytes; required for v2")
     cli.add_argument("--require-complete", action="store_true")
     cli.add_argument("--expected-plan-sha256", required=not legacy,
                      help="original digest retained independently before candidate work")
     args = cli.parse_args()
+    if suffix and args.source is None and not args.new_asset:
+        cli.error("the following arguments are required: --source")
     try:
+        require(not suffix or not args.new_asset or args.expected_plan_sha256 is not None,
+                "new asset verification needs an independently frozen digest")
         require(not args.require_complete or args.expected_plan_sha256 is not None,
                 "final verification needs an independently frozen digest")
         plan, plan_sha = read_json(args.plan)
@@ -190,7 +199,13 @@ def main(*, suffix=None, legacy=False):
             require(plan_sha == args.expected_plan_sha256, "plan differs from the independently frozen digest")
         receipt, _ = read_json(args.receipt)
         if suffix:
-            require(all(p.is_file() and p.suffix.lower() == suffix for p in (args.source, args.candidate)),
+            source_free_v2 = (isinstance(plan, dict) and type(plan.get("version")) is int
+                              and plan["version"] == 2 and "source_sha256" in plan
+                              and plan["source_sha256"] is None)
+            require(not args.new_asset or source_free_v2,
+                    "new asset requires a v2 plan with a null source")
+            require(all(p.is_file() and p.suffix.lower() == suffix
+                        for p in (args.source, args.candidate) if p is not None),
                     f"expected saved {suffix} candidate and source")
         source_sha = artifact_digest(args.source) if args.source else None
         candidate_sha = artifact_digest(args.candidate)

@@ -65,6 +65,14 @@ and digest fields, `version: 2`, and a nonempty `strategy` that can change
 without changing the frozen acceptance plan. Pass `--request request.txt`
 on every check. The original request must match the hash in the anchored plan.
 
+An adapter that restricts a file suffix and historically requires `--source`
+can opt into a genuinely source-free v2 plan with `--new-asset` instead.
+That mode requires an explicitly null `source_sha256` and an independently
+retained matching plan digest for every state, including checkpoints. It is
+mutually exclusive with `--source`; a source-bound plan cannot use it. The
+generic CLI keeps its existing interface. A source-free declaration does not
+prove that the work had no source or authenticate who retained the anchor.
+
 This is an opt-in record validator, not an intent extractor, scheduler, host
 hook, semantic evaluator or proof that requirements were faithfully inferred.
 It does not authenticate who preserved the request or anchor. A changed

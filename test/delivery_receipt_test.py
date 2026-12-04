@@ -38,6 +38,134 @@ class Delivery(unittest.TestCase):
                                "--candidate", self.asset, "--receipt", self.receipt, *args, *extra],
                               capture_output=True, text=True, timeout=5)
 
+    def invoke_blender(self, *extra, anchor=True):
+        self.receipt.write_text(json.dumps(self.record))
+        args = ["--expected-plan-sha256", self.anchor] if anchor else []
+        wrapper = ("import sys; sys.path.insert(0, sys.argv.pop(1)); "
+                   "from delivery_receipt import main; sys.exit(main(suffix='.blend', legacy=True))")
+        return subprocess.run([sys.executable, "-I", "-B", "-c", wrapper, str(CLI.parent),
+                               "--plan", self.plan, "--candidate", self.asset,
+                               "--receipt", self.receipt, *args, *extra],
+                              capture_output=True, text=True, timeout=5)
+
+    def blender_candidate(self):
+        self.asset = self.root / "candidate.blend"
+        self.asset.write_bytes(b"BLENDER candidate bytes")
+        sha = digest(self.asset)
+        self.record["candidate_sha256"] = sha
+        self.record["checks"]["count"]["candidate_sha256"] = sha
+
+    def test_blender_source_free_v2_and_bound_inputs(self):
+        self.blender_candidate()
+        request = self.v2()
+        self.assertEqual(self.invoke_blender("--new-asset", "--request", request, "--require-complete").returncode, 0)
+        self.assertNotEqual(self.invoke_blender("--new-asset").returncode, 0)
+        source = self.root / "unexpected.blend"
+        source.write_bytes(b"unexpected source")
+        self.assertIn("different source", self.invoke_blender("--request", request, "--source", source).stderr)
+        request.write_bytes(b"changed request")
+        self.assertIn("original request", self.invoke_blender("--new-asset", "--request", request).stderr)
+        request.write_bytes(b"Create a printable inventory.\n")
+        self.asset.write_bytes(b"changed candidate")
+        self.assertIn("different candidate", self.invoke_blender("--new-asset", "--request", request).stderr)
+        self.blender_candidate()
+        self.spec["goal"] = "changed goal"
+        self.plan.write_text(json.dumps(self.spec))
+        self.record["plan_sha256"] = digest(self.plan)
+        self.assertIn("independently frozen digest", self.invoke_blender("--new-asset", "--request", request).stderr)
+
+    def test_blender_new_asset_requires_independent_anchor_for_checkpoint(self):
+        self.blender_candidate()
+        request = self.v2()
+        self.record.update(state="checkpoint", next_action="Inspect candidate")
+        self.record["checks"]["count"] = dict(status="unverified", evidence="not yet inspected")
+        self.assertEqual(self.invoke_blender("--new-asset", "--request", request).returncode, 0)
+        self.assertIn("independently frozen digest", self.invoke_blender("--new-asset", "--request", request, anchor=False).stderr)
+        self.spec["source_sha256"] = "a" * 64
+        self.plan.write_text(json.dumps(self.spec))
+        original_anchor = digest(self.plan)
+        self.spec["source_sha256"] = None
+        self.plan.write_text(json.dumps(self.spec))
+        self.record["plan_sha256"] = digest(self.plan)
+        self.anchor = original_anchor
+        self.assertIn("independently frozen digest", self.invoke_blender("--new-asset", "--request", request).stderr)
+        self.assertIn("independently frozen digest", self.invoke_blender("--new-asset", "--request", request, anchor=False).stderr)
+
+    def test_blender_new_asset_requires_explicit_v2_null_source(self):
+        self.blender_candidate()
+        request = self.v2()
+        for value in ("missing", "hash", "invalid", "v1", "boolean"):
+            with self.subTest(value=value):
+                self.spec["version"] = 2
+                self.spec["source_sha256"] = None
+                if value == "missing":
+                    del self.spec["source_sha256"]
+                elif value == "hash":
+                    self.spec["source_sha256"] = "a" * 64
+                elif value == "invalid":
+                    self.spec["source_sha256"] = []
+                elif value == "v1":
+                    self.spec["version"] = 1
+                else:
+                    self.spec["version"] = True
+                self.plan.write_text(json.dumps(self.spec))
+                self.anchor = self.record["plan_sha256"] = digest(self.plan)
+                self.assertIn("new asset requires a v2 plan with a null source",
+                              self.invoke_blender("--new-asset", "--request", request).stderr)
+
+    def test_blender_new_asset_flags_are_unambiguous(self):
+        self.blender_candidate()
+        request = self.v2()
+        missing = self.invoke_blender("--request", request)
+        self.assertEqual(missing.returncode, 2)
+        self.assertIn("the following arguments are required: --source", missing.stderr)
+        source = self.root / "source.blend"
+        source.write_bytes(b"source")
+        both = self.invoke_blender("--new-asset", "--source", source, "--request", request)
+        self.assertEqual(both.returncode, 2)
+        self.assertIn("not allowed with argument", both.stderr)
+        self.assertNotEqual(self.invoke("--new-asset", "--request", request).returncode, 0)
+
+    def test_blender_source_bound_v1_and_v2_and_suffixes(self):
+        self.blender_candidate()
+        source = self.root / "source.blend"
+        source.write_bytes(b"original source")
+        for version in (1, 2):
+            request = self.v2() if version == 2 else None
+            self.spec["source_sha256"] = digest(source)
+            self.plan.write_text(json.dumps(self.spec))
+            self.anchor = self.record["plan_sha256"] = digest(self.plan)
+            extra = ["--request", request] if request else []
+            self.assertEqual(self.invoke_blender(*extra, "--source", source).returncode, 0)
+            self.assertNotEqual(self.invoke_blender(*extra).returncode, 0)
+            wrong = self.root / "source.txt"
+            wrong.write_bytes(source.read_bytes())
+            self.assertIn("expected saved .blend", self.invoke_blender(*extra, "--source", wrong).stderr)
+            source.write_bytes(b"changed source")
+            self.assertIn("different source", self.invoke_blender(*extra, "--source", source).stderr)
+            source.write_bytes(b"original source")
+        self.asset = self.root / "candidate.txt"
+        self.asset.write_bytes(b"BLENDER candidate bytes")
+        self.assertIn("expected saved .blend", self.invoke_blender("--request", request, "--source", source).stderr)
+
+    def test_blender_legacy_and_incomplete_behavior(self):
+        self.blender_candidate()
+        self.assertNotEqual(self.invoke_blender(anchor=False).returncode, 0)
+        source = self.root / "source.blend"
+        source.write_bytes(b"original source")
+        self.spec["source_sha256"] = digest(source)
+        self.plan.write_text(json.dumps(self.spec))
+        self.anchor = self.record["plan_sha256"] = digest(self.plan)
+        result = self.invoke_blender("--source", source, anchor=False)
+        self.assertEqual(result.returncode, 0)
+        self.assertIn("Legacy receipt", result.stderr)
+        self.assertNotEqual(self.invoke_blender("--source", source, "--require-complete", anchor=False).returncode, 0)
+        request = self.v2()
+        self.record.update(state="checkpoint", next_action="Inspect candidate")
+        self.record["checks"]["count"] = dict(status="unverified", evidence="not yet inspected")
+        self.assertEqual(self.invoke_blender("--new-asset", "--request", request).returncode, 0)
+        self.assertIn("not complete", self.invoke_blender("--new-asset", "--request", request, "--require-complete").stderr)
+
     def test_new_document_file(self):
         self.assertEqual(self.invoke("--require-complete").returncode, 0)
         self.assertNotEqual(self.invoke(anchor=False).returncode, 0)
