@@ -58,6 +58,15 @@ class Delivery(unittest.TestCase):
         self.asset.write_text("name,qty\napple,2\n")
         self.assertIn("different candidate", self.invoke().stderr)
 
+    def test_v1_malformed_input_diagnostics_remain_stable(self):
+        self.plan.write_text("[]")
+        self.anchor = self.record["plan_sha256"] = digest(self.plan)
+        self.assertIn("plan must be an object", self.invoke().stderr)
+        self.plan.write_text(json.dumps(self.spec))
+        self.anchor = digest(self.plan)
+        self.record = []
+        self.assertIn("receipt must be an object", self.invoke().stderr)
+
     def test_source_cannot_be_dropped_or_replaced(self):
         original = self.root / "source.csv"
         original.write_text("original")

@@ -126,7 +126,8 @@ def assess_v1(plan, plan_sha, receipt, source_sha, candidate_sha):
 
 def assess(plan, plan_sha, receipt, source_sha, candidate_sha, request_sha=None):
     """Version 2 freezes requirements and acceptance, not the working strategy."""
-    require(isinstance(plan, dict) and isinstance(receipt, dict), "plan and receipt must be objects")
+    require(isinstance(plan, dict), "plan must be an object")
+    require(isinstance(receipt, dict), "receipt must be an object")
     if type(plan.get("version")) is int and plan["version"] == 1:
         return assess_v1(plan, plan_sha, receipt, source_sha, candidate_sha)
     require(type(plan.get("version")) is int and plan["version"] == 2, "unsupported plan version")
