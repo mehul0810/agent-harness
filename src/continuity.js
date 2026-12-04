@@ -1,5 +1,5 @@
 import crypto from 'node:crypto';
-import { open, realpath } from 'node:fs/promises';
+import { open, realpath, stat } from 'node:fs/promises';
 import { constants } from 'node:fs';
 import { assertPortableRelativePath, resolveProjectFile } from './path-safety.js';
 
@@ -135,6 +135,7 @@ async function readCheckpoint(input, recovery) {
     if (!shape(input, ['projectRoot', 'file', 'expected'])) throw new Error('invalid input');
     const { projectRoot, file, expected } = input;
     const root = await realpath(projectRoot);
+    if (!(await stat(root)).isDirectory()) throw new Error('project root is not a directory');
     rootResolved = true;
     const value = JSON.parse((await readBounded(root, file, 32768)).toString('utf8'));
     checkpointRead = true;
@@ -199,10 +200,7 @@ export function assessContextBudget(input) {
       }
       return { ok: true, action: input.nextPhaseTokens ? 'checkpoint-before-expansion' : 'continue-narrowly', reason: 'unverified-model-or-telemetry', availableTokens: null };
     }
-    const windowHeadroom = input.contextWindowTokens - input.usedTokens;
-    const compactHeadroom = input.autoCompactScope === 'disabled' ? windowHeadroom
-      : input.autoCompactTokenLimit - (input.autoCompactScope === 'total' ? input.usedTokens : input.bodyTokensSinceCompaction);
-    const availableTokens = Math.max(0, Math.min(windowHeadroom, compactHeadroom));
+    const availableTokens = lowestKnown;
     const action = availableTokens <= input.reserveTokens ? 'checkpoint-and-compact'
       : availableTokens <= input.reserveTokens + input.nextPhaseTokens ? 'checkpoint-before-expansion' : 'continue';
     return { ok: true, action, reason: 'effective-headroom', availableTokens };

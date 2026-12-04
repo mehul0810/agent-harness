@@ -17,6 +17,11 @@ test('historical recovery preserves integrity without conferring current-state a
   const missingRoot = await readContinuityRecovery({ ...input, projectRoot: path.join(root, 'not-a-workspace') });
   assert.equal(missingRoot.status, 'invalid');
   assert.equal(missingRoot.diagnostics[0].code, 'CHECKPOINT_UNAVAILABLE');
+  const fileRoot = path.join(root, 'not-a-directory');
+  await fs.writeFile(fileRoot, 'not a workspace');
+  const invalidRoot = await readContinuityRecovery({ ...input, projectRoot: fileRoot });
+  assert.equal(invalidRoot.status, 'invalid');
+  assert.equal(invalidRoot.diagnostics[0].code, 'CHECKPOINT_UNAVAILABLE');
   await fs.writeFile(path.join(root, 'checkpoint.json'), JSON.stringify(value));
   await fs.writeFile(path.join(root, 'source.md'), 'private');
   assert.equal((await readContinuityRecovery(input)).ok, true);
