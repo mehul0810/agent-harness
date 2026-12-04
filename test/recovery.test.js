@@ -14,6 +14,9 @@ test('historical recovery preserves integrity without conferring current-state a
   const expected = { sessionId: value.sessionId, workspaceId: value.workspaceId, head: value.head, branch: value.branch, modelId: null, now: Date.parse(value.updatedAt) + 1000 };
   const input = { projectRoot: root, file: 'checkpoint.json', expected };
   assert.equal((await readContinuityRecovery(input)).status, 'absent');
+  const missingRoot = await readContinuityRecovery({ ...input, projectRoot: path.join(root, 'not-a-workspace') });
+  assert.equal(missingRoot.status, 'invalid');
+  assert.equal(missingRoot.diagnostics[0].code, 'CHECKPOINT_UNAVAILABLE');
   await fs.writeFile(path.join(root, 'checkpoint.json'), JSON.stringify(value));
   await fs.writeFile(path.join(root, 'source.md'), 'private');
   assert.equal((await readContinuityRecovery(input)).ok, true);

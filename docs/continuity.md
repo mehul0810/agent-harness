@@ -40,7 +40,10 @@ to the same current model. Physical window headroom uses total usage;
 auto-compaction headroom uses either total usage or body growth after the carried
 prefix according to `autoCompactScope` (`total`, `body_after_prefix`, `disabled`,
 or null when unknown). Compare those headrooms, not incompatible raw limits.
-Missing scope/body telemetry falls back conservatively; `disabled` requires an
+Missing scope/body telemetry falls back conservatively, except a separately
+verified bound at or below reserve still requires checkpoint-and-compact.
+When telemetry is incomplete, `availableTokens` remains null rather than
+presenting a partial bound as total headroom. `disabled` requires an
 explicit runtime observation and a null threshold. Preserve recovery/output
 reserve. No defaults change model/effort settings.
 

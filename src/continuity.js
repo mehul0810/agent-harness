@@ -130,10 +130,12 @@ export async function readContinuityRecovery(input) {
 
 async function readCheckpoint(input, recovery) {
   let checkpointRead = false;
+  let rootResolved = false;
   try {
     if (!shape(input, ['projectRoot', 'file', 'expected'])) throw new Error('invalid input');
     const { projectRoot, file, expected } = input;
     const root = await realpath(projectRoot);
+    rootResolved = true;
     const value = JSON.parse((await readBounded(root, file, 32768)).toString('utf8'));
     checkpointRead = true;
     const result = assessContinuityCheckpoint(value, expected);
@@ -154,7 +156,7 @@ async function readCheckpoint(input, recovery) {
     if (historical) return { ...result, ok: false, status: 'historical', retrievable: true };
     return recovery ? { ...result, retrievable: true } : result;
   } catch (error) {
-    if (recovery && !checkpointRead && error?.code === 'ENOENT') {
+    if (recovery && rootResolved && !checkpointRead && error?.code === 'ENOENT') {
       return { ok: false, status: 'absent', retrievable: false, diagnostics: [issue('CHECKPOINT_ABSENT', '$')], warnings: [] };
     }
     return { ok: false, status: 'invalid', diagnostics: [issue('CHECKPOINT_UNAVAILABLE', '$')], warnings: [] };
@@ -177,10 +179,24 @@ export function assessContextBudget(input) {
       || (input.usedTokens !== null && !integer(input.usedTokens, 0))) {
       return { ok: false, action: 'invalid', diagnostics: [issue('CONTEXT_BUDGET_INVALID', '$')] };
     }
-    if (input.modelId === null || input.modelId !== input.limitsModelId || input.contextWindowTokens === null || input.usedTokens === null
+    const bound = input.modelId !== null && input.modelId === input.limitsModelId;
+    const knownWindow = bound && input.contextWindowTokens !== null && input.usedTokens !== null
+      ? input.contextWindowTokens - input.usedTokens : null;
+    const knownCompact = !bound || input.autoCompactTokenLimit === null ? null
+      : input.autoCompactScope === 'total' && input.usedTokens !== null
+        ? input.autoCompactTokenLimit - input.usedTokens
+        : input.autoCompactScope === 'body_after_prefix' && input.bodyTokensSinceCompaction !== null
+          ? input.autoCompactTokenLimit - input.bodyTokensSinceCompaction : null;
+    const knownBounds = [knownWindow, knownCompact].filter(value => value !== null);
+    const lowestKnown = knownBounds.length ? Math.max(0, Math.min(...knownBounds)) : null;
+    const incomplete = !bound || input.contextWindowTokens === null || input.usedTokens === null
       || input.autoCompactScope === null
       || (input.autoCompactScope !== 'disabled' && input.autoCompactTokenLimit === null)
-      || (input.autoCompactScope === 'body_after_prefix' && input.bodyTokensSinceCompaction === null)) {
+      || (input.autoCompactScope === 'body_after_prefix' && input.bodyTokensSinceCompaction === null);
+    if (incomplete) {
+      if (bound && lowestKnown !== null && lowestKnown <= input.reserveTokens) {
+        return { ok: true, action: 'checkpoint-and-compact', reason: 'known-headroom-exhausted', availableTokens: null };
+      }
       return { ok: true, action: input.nextPhaseTokens ? 'checkpoint-before-expansion' : 'continue-narrowly', reason: 'unverified-model-or-telemetry', availableTokens: null };
     }
     const windowHeadroom = input.contextWindowTokens - input.usedTokens;

@@ -93,6 +93,21 @@ test('body-after-prefix threshold uses body usage while physical capacity uses t
   assert.equal(assessContextBudget({ ...input, autoCompactScope: 'disabled', autoCompactTokenLimit: null }).availableTokens, 30000);
 });
 
+test('known exhaustion is honored even when other telemetry is unavailable', () => {
+  const physical = { ...budget(), usedTokens: 99000, autoCompactScope: null, nextPhaseTokens: 0 };
+  assert.deepEqual(assessContextBudget(physical), {
+    ok: true, action: 'checkpoint-and-compact', reason: 'known-headroom-exhausted', availableTokens: null,
+  });
+  assert.equal(assessContextBudget({ ...physical, usedTokens: 95000 }).action, 'checkpoint-and-compact');
+  assert.equal(assessContextBudget({ ...physical, usedTokens: 94999 }).action, 'continue-narrowly');
+  assert.equal(assessContextBudget({ ...physical, limitsModelId: 'other' }).action, 'continue-narrowly');
+  const compact = { ...budget(), contextWindowTokens: null, usedTokens: null,
+    autoCompactScope: 'body_after_prefix', autoCompactTokenLimit: 30000, bodyTokensSinceCompaction: 25000,
+    nextPhaseTokens: 0 };
+  assert.equal(assessContextBudget(compact).action, 'checkpoint-and-compact');
+  assert.equal(assessContextBudget({ ...compact, bodyTokensSinceCompaction: 24999 }).action, 'continue-narrowly');
+});
+
 test('read adapter verifies bytes and rejects unavailable, escaping, non-file and oversized evidence', async t => {
   for (const input of [null, undefined, [], 1, 'x', {}]) {
     assert.equal((await readContinuityCheckpoint(input)).ok, false);
