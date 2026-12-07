@@ -27,3 +27,12 @@ Predeclare the required quality checks and reserve unseen tasks before tuning. B
 Reports keep train and held-out totals separate. A quality floor passes only when every baseline and candidate run succeeded, met its measured outcome, was verified no later than the comparison clock, and passed every required check. A verification exactly at the clock is eligible. Numeric differences remain descriptive even when this floor fails; they are not improvement claims. No statistical significance, automatic rollout, or composite efficiency score is inferred.
 
 Record full-task duration and host-measured counters, including retrieval, verification, and all retries; do not submit only the successful final attempt. Set `durationScope` to `full_task` only when `durationMs` covers that whole task. Use `partial_observation_window` or `shared_batch_interval` for narrower or shared timings; duration comparisons exclude those scopes and unscoped legacy records. Reports compare eligible `durationMs` and the portable token/tool/retry metrics above, with candidate-minus-baseline deltas. A metric absent or ineligible on either side of any pair is explicitly `unavailable` for that split, never zero or a partial total. Word counts cannot stand in for token/cost savings. Cached input tokens are reported separately, not added to input tokens; context peak values report the maximum per variant across the split, not a sum. Cached input tokens cannot exceed total input tokens when both are present. Duplicate check names and any failed check in a succeeded run are rejected. Interpret fewer tokens alongside retries, latency, and quality, not in isolation.
+
+For controlled comparisons, add `execution: { baseline, candidate }` to each pair.
+Each value is the SHA-256 of a private, canonical execution-condition manifest
+covering effective runtime/model, reasoning, tool versions and budget. Exclude
+the intentionally varied intervention and keep the manifests private. The
+report labels each split `matched-fingerprints`, `cross-condition`, or
+`unverified`. Explicitly cross-condition splits suppress aggregate deltas;
+legacy inputs remain descriptive and unverified. A match checks supplied
+fingerprints, not the truth of the captured settings or the quality of the work.

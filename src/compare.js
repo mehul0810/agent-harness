@@ -3,6 +3,7 @@ import { validateRunRecordObject } from './contracts.js';
 const METRICS = ['input_tokens', 'cached_input_tokens', 'output_tokens', 'context_tokens_peak', 'tool_calls', 'retry_count'];
 const object = (value) => value !== null && typeof value === 'object' && !Array.isArray(value);
 const id = (value) => typeof value === 'string' && /^[A-Za-z0-9][A-Za-z0-9._-]{0,127}$/u.test(value);
+const fingerprint = (value) => typeof value === 'string' && /^[a-f0-9]{64}$/u.test(value);
 
 // This reports observations, not statistical significance or permission to roll out.
 export function compareRuns(input, options = {}) {
@@ -28,8 +29,13 @@ export function compareRuns(input, options = {}) {
   const runs = new Set();
   for (const [index, pair] of (Array.isArray(input.pairs) ? input.pairs : []).entries()) {
     const path = `$.pairs[${index}]`;
-    if (!closed(pair, ['split', 'baseline', 'candidate'], path)) continue;
+    if (!closed(pair, ['split', 'baseline', 'candidate', 'execution'], path)) continue;
     if (!['train', 'held-out'].includes(pair.split)) reject(`${path}.split`, 'Expected train or held-out.');
+    if (pair.execution !== undefined && closed(pair.execution, ['baseline', 'candidate'], `${path}.execution`)) {
+      for (const variant of ['baseline', 'candidate']) {
+        if (!fingerprint(pair.execution[variant])) reject(`${path}.execution.${variant}`, 'Expected an opaque execution manifest SHA-256.');
+      }
+    }
     let validRuns = true;
     for (const variant of ['baseline', 'candidate']) {
       const run = pair[variant];
@@ -55,13 +61,16 @@ export function compareRuns(input, options = {}) {
   const splits = {};
   for (const split of ['train', 'held-out']) {
     const pairs = input.pairs.filter((pair) => pair.split === split);
+    const execution = pairs.some(pair => pair.execution && pair.execution.baseline !== pair.execution.candidate)
+      ? 'cross-condition'
+      : pairs.length && pairs.every(pair => pair.execution) ? 'matched-fingerprints' : 'unverified';
     const metrics = {};
     for (const metric of ['durationMs', ...METRICS]) {
       const read = (run) => {
         if (metric !== 'durationMs') return run.metrics[metric];
         return run.durationScope === 'full_task' ? run.durationMs : undefined;
       };
-      if (!pairs.length || pairs.some((pair) => read(pair.baseline) === undefined || read(pair.candidate) === undefined)) {
+      if (execution === 'cross-condition' || !pairs.length || pairs.some((pair) => read(pair.baseline) === undefined || read(pair.candidate) === undefined)) {
         metrics[metric] = { status: 'unavailable' };
         continue;
       }
@@ -72,7 +81,7 @@ export function compareRuns(input, options = {}) {
         ? { status: 'available', baseline, candidate, delta: candidate - baseline }
         : { status: 'unavailable' };
     }
-    splits[split] = { pairs: pairs.length, qualityFloorMet: pairs.length > 0 && pairs.every((pair) => quality(pair.baseline) && quality(pair.candidate)), metrics };
+    splits[split] = { pairs: pairs.length, qualityFloorMet: pairs.length > 0 && pairs.every((pair) => quality(pair.baseline) && quality(pair.candidate)), execution, metrics };
   }
   return { valid: true, diagnostics, baselineId: input.baselineId, candidateId: input.candidateId, splits };
 }

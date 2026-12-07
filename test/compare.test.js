@@ -103,3 +103,18 @@ test('excludes elapsed timings unless every paired run is a full-task duration',
   const fullTask = fixture();
   assert.deepEqual(compareRuns(fullTask).splits['held-out'].metrics.durationMs, { status: 'available', baseline: 100, candidate: 100, delta: 0 });
 });
+
+test('separates quality from execution comparability and does not combine mixed conditions', () => {
+  const input = fixture();
+  const split = () => compareRuns(input).splits['held-out'];
+  assert.equal(split().execution, 'unverified');
+  input.pairs[0].execution = { baseline: 'a'.repeat(64), candidate: 'a'.repeat(64) };
+  assert.equal(split().execution, 'matched-fingerprints');
+  assert.equal(split().metrics.retry_count.status, 'available');
+  input.pairs[0].execution.candidate = 'b'.repeat(64);
+  assert.equal(split().execution, 'cross-condition');
+  assert.equal(split().qualityFloorMet, true);
+  assert.equal(split().metrics.retry_count.status, 'unavailable');
+  input.pairs[0].execution.candidate = 'not a fingerprint';
+  assert.equal(compareRuns(input).valid, false);
+});
