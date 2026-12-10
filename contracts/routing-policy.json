@@ -1,6 +1,6 @@
 {
   "schema_version": "1.0",
-  "policy_version": "routing-v2-2026-10-02",
+  "policy_version": "routing-v3-2026-12-10",
   "canonical_repository": "mehul0810/agent-loop",
   "canonical_path": "policies/model-routing.json",
   "mode": "proposal",
