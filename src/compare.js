@@ -57,7 +57,15 @@ export function compareRuns(input, options = {}) {
     identities.add(identity);
   }
   if (diagnostics.length) return { valid: false, diagnostics };
-  const quality = (run) => run.result === 'succeeded' && run.measurement?.status === 'met' && Date.parse(run.measurement.verifiedAt) <= now && run.checks.every((check) => check.result === 'pass') && input.requiredChecks.every((name) => run.checks.filter((check) => check.name === name && check.result === 'pass').length === 1);
+  const completedFullTask = (run) => {
+    const started = Date.parse(run.startedAt);
+    const verified = Date.parse(run.measurement?.verifiedAt);
+    const end = started + run.durationMs;
+    return Number.isSafeInteger(started) && Number.isSafeInteger(verified) &&
+      Number.isSafeInteger(run.durationMs) && Number.isSafeInteger(end) &&
+      started <= verified && verified <= end && end <= now;
+  };
+  const quality = (run) => run.result === 'succeeded' && run.measurement?.status === 'met' && Date.parse(run.measurement.verifiedAt) <= now && (run.durationScope !== 'full_task' || completedFullTask(run)) && run.checks.every((check) => check.result === 'pass') && input.requiredChecks.every((name) => run.checks.filter((check) => check.name === name && check.result === 'pass').length === 1);
   const splits = {};
   for (const split of ['train', 'held-out']) {
     const pairs = input.pairs.filter((pair) => pair.split === split);
@@ -68,7 +76,7 @@ export function compareRuns(input, options = {}) {
     for (const metric of ['durationMs', ...METRICS]) {
       const read = (run) => {
         if (metric !== 'durationMs') return run.metrics[metric];
-        return run.durationScope === 'full_task' ? run.durationMs : undefined;
+        return run.durationScope === 'full_task' && completedFullTask(run) ? run.durationMs : undefined;
       };
       if (execution === 'cross-condition' || !pairs.length || pairs.some((pair) => read(pair.baseline) === undefined || read(pair.candidate) === undefined)) {
         metrics[metric] = { status: 'unavailable' };

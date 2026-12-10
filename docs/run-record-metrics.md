@@ -28,6 +28,10 @@ Reports keep train and held-out totals separate. A quality floor passes only whe
 
 Record full-task duration and host-measured counters, including retrieval, verification, and all retries; do not submit only the successful final attempt. Set `durationScope` to `full_task` only when `durationMs` covers that whole task. Use `partial_observation_window` or `shared_batch_interval` for narrower or shared timings; duration comparisons exclude those scopes and unscoped legacy records. Reports compare eligible `durationMs` and the portable token/tool/retry metrics above, with candidate-minus-baseline deltas. A metric absent or ineligible on either side of any pair is explicitly `unavailable` for that split, never zero or a partial total. Word counts cannot stand in for token/cost savings. Cached input tokens are reported separately, not added to input tokens; context peak values report the maximum per variant across the split, not a sum. Cached input tokens cannot exceed total input tokens when both are present. Duplicate check names and any failed check in a succeeded run are rejected. Interpret fewer tokens alongside retries, latency, and quality, not in isolation.
 
+For `full_task`, comparisons require verification between the start and end of the measured interval, and the end must be no later than the comparison clock. An inconsistent or unfinished interval cannot satisfy the quality floor or supply duration; it is not corrected using an assumed clock skew. Other duration scopes remain ineligible for duration comparison and retain their separate quality checks.
+
+A completed failed task with an in-interval missed verification can supply comparable duration, but does not pass quality. If verification is missing, the raw recorded elapsed value remains in its run record and other measured counters remain independently reportable; that does not make its duration a verified full-task comparison.
+
 For controlled comparisons, add `execution: { baseline, candidate }` to each pair.
 Each value is the SHA-256 of a private, canonical execution-condition manifest
 covering effective runtime/model, reasoning, tool versions and budget. Exclude

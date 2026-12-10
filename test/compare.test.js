@@ -3,7 +3,7 @@ import assert from 'node:assert/strict';
 import { compareRuns } from '../src/index.js';
 
 function fixture() {
-  const run = (runId, retry_count) => ({ schemaVersion: 1, runId, scenario: 'task', result: 'succeeded', startedAt: '2026-09-08T00:00:00.000Z', durationMs: 100, durationScope: 'full_task', checks: [{ name: 'quality', result: 'pass' }], metrics: { retry_count }, lineage: { workItemId: 'task-1', artifactPointer: 'sha256-input' }, measurement: { status: 'met', verifiedAt: '2026-09-08T00:01:00.000Z', summary: 'Verified.' } });
+  const run = (runId, retry_count) => ({ schemaVersion: 1, runId, scenario: 'task', result: 'succeeded', startedAt: '2026-09-08T00:00:00.000Z', durationMs: 60000, durationScope: 'full_task', checks: [{ name: 'quality', result: 'pass' }], metrics: { retry_count }, lineage: { workItemId: 'task-1', artifactPointer: 'sha256-input' }, measurement: { status: 'met', verifiedAt: '2026-09-08T00:01:00.000Z', summary: 'Verified.' } });
   return { schemaVersion: 1, baselineId: 'a', candidateId: 'b', requiredChecks: ['quality'], pairs: [{ split: 'held-out', baseline: run('a1', 1), candidate: run('b1', 3) }] };
 }
 
@@ -14,6 +14,57 @@ test('reports held-out totals, retry regression, and unavailable telemetry witho
   assert.deepEqual(result.splits['held-out'].metrics.retry_count, { status: 'available', baseline: 1, candidate: 3, delta: 2 });
   assert.deepEqual(result.splits['held-out'].metrics.input_tokens, { status: 'unavailable' });
   assert.equal(result.splits.train.qualityFloorMet, false);
+});
+
+test('full-task timings require a completed interval that contains verification', () => {
+  const input = fixture();
+  const start = Date.parse(input.pairs[0].baseline.startedAt);
+  for (const variant of ['baseline', 'candidate']) input.pairs[0][variant].durationMs = 120000;
+  const split = at => compareRuns(input, { now: start + at }).splits['held-out'];
+  assert.equal(split(119999).qualityFloorMet, false);
+  assert.equal(split(119999).metrics.durationMs.status, 'unavailable');
+  assert.equal(split(120000).qualityFloorMet, true);
+  assert.equal(split(120000).metrics.durationMs.status, 'available');
+  assert.equal(split(120001).qualityFloorMet, true);
+  input.pairs[0].candidate.measurement.verifiedAt = new Date(start + 120001).toISOString();
+  assert.equal(split(120001).qualityFloorMet, false);
+  assert.equal(split(120001).metrics.durationMs.status, 'unavailable');
+  input.pairs[0].candidate.durationMs = Number.MAX_SAFE_INTEGER;
+  assert.equal(split(120001).qualityFloorMet, false);
+  assert.equal(split(120001).metrics.durationMs.status, 'unavailable');
+});
+
+test('a full-task interval permits verification at its start, but needs verification', () => {
+  const input = fixture();
+  input.pairs[0].candidate.measurement.verifiedAt = input.pairs[0].candidate.startedAt;
+  const start = Date.parse(input.pairs[0].candidate.startedAt);
+  let result = compareRuns(input, { now: start + 60000 });
+  assert.equal(result.splits['held-out'].qualityFloorMet, true);
+  assert.equal(result.splits['held-out'].metrics.durationMs.status, 'available');
+  delete input.pairs[0].candidate.measurement;
+  result = compareRuns(input, { now: start + 60000 });
+  assert.equal(result.valid, true);
+  assert.equal(result.splits['held-out'].qualityFloorMet, false);
+  assert.equal(result.splits['held-out'].metrics.durationMs.status, 'unavailable');
+});
+
+test('a completed failed task with in-interval verification retains comparable duration', () => {
+  const input = fixture();
+  const failed = input.pairs[0].candidate;
+  failed.result = 'failed';
+  failed.checks[0].result = 'fail';
+  failed.measurement.status = 'missed';
+  const result = compareRuns(input, { now: Date.parse(failed.startedAt) + 60000 });
+  assert.equal(result.valid, true);
+  assert.equal(result.splits['held-out'].qualityFloorMet, false);
+  assert.deepEqual(result.splits['held-out'].metrics.durationMs, { status: 'available', baseline: 60000, candidate: 60000, delta: 0 });
+  delete failed.measurement;
+  const unverified = compareRuns(input, { now: Date.parse(failed.startedAt) + 60000 });
+  assert.equal(unverified.valid, true);
+  assert.equal(unverified.splits['held-out'].qualityFloorMet, false);
+  assert.equal(unverified.splits['held-out'].metrics.durationMs.status, 'unavailable');
+  assert.deepEqual(unverified.splits['held-out'].metrics.retry_count, { status: 'available', baseline: 1, candidate: 3, delta: 2 });
+  assert.equal(failed.durationMs, 60000);
 });
 
 test('quality regression cannot satisfy floor despite lower duration', () => {
@@ -32,6 +83,7 @@ test('quality floor uses the comparison clock for both verification timestamps',
   for (const variant of ['baseline', 'candidate']) {
     const future = structuredClone(input);
     future.pairs[0][variant].measurement.verifiedAt = new Date(verifiedAt + 1).toISOString();
+    future.pairs[0][variant].durationMs += 1;
     const result = compareRuns(future, { now: verifiedAt });
     assert.equal(result.valid, true);
     assert.equal(result.splits['held-out'].qualityFloorMet, false);
@@ -99,9 +151,10 @@ test('excludes elapsed timings unless every paired run is a full-task duration',
     const result = compareRuns(input);
     assert.equal(result.valid, true);
     assert.deepEqual(result.splits['held-out'].metrics.durationMs, { status: 'unavailable' });
+    assert.equal(result.splits['held-out'].qualityFloorMet, true);
   }
   const fullTask = fixture();
-  assert.deepEqual(compareRuns(fullTask).splits['held-out'].metrics.durationMs, { status: 'available', baseline: 100, candidate: 100, delta: 0 });
+  assert.deepEqual(compareRuns(fullTask).splits['held-out'].metrics.durationMs, { status: 'available', baseline: 60000, candidate: 60000, delta: 0 });
 });
 
 test('separates quality from execution comparability and does not combine mixed conditions', () => {
