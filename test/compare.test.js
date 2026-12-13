@@ -76,6 +76,21 @@ test('quality regression cannot satisfy floor despite lower duration', () => {
   assert.equal(compareRuns(input).splits['held-out'].qualityFloorMet, false);
 });
 
+test('outcome transitions distinguish recovery, regression and unknown evidence', () => {
+  const input = fixture();
+  const pair = input.pairs[0];
+  const transitions = () => compareRuns(input).splits['held-out'].transitions;
+  assert.equal(transitions().retained, 1);
+  pair.candidate.result = 'failed';
+  pair.candidate.measurement.status = 'missed';
+  assert.equal(transitions().regressed, 1);
+  [pair.baseline, pair.candidate] = [pair.candidate, pair.baseline];
+  assert.equal(transitions().recovered, 1);
+  delete pair.baseline.measurement;
+  assert.equal(transitions().unknown, 1);
+  assert.equal(compareRuns(input).splits.train.transitions.unknown, 0);
+});
+
 test('quality floor uses the comparison clock for both verification timestamps', () => {
   const input = fixture();
   const verifiedAt = Date.parse(input.pairs[0].baseline.measurement.verifiedAt);

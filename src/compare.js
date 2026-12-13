@@ -66,6 +66,15 @@ export function compareRuns(input, options = {}) {
       started <= verified && verified <= end && end <= now;
   };
   const quality = (run) => run.result === 'succeeded' && run.measurement?.status === 'met' && Date.parse(run.measurement.verifiedAt) <= now && (run.durationScope !== 'full_task' || completedFullTask(run)) && run.checks.every((check) => check.result === 'pass') && input.requiredChecks.every((name) => run.checks.filter((check) => check.name === name && check.result === 'pass').length === 1);
+  const outcome = (run) => {
+    if (quality(run)) return 'pass';
+    const verified = Number.isFinite(Date.parse(run.measurement?.verifiedAt)) &&
+      Date.parse(run.measurement.verifiedAt) <= now &&
+      (run.durationScope !== 'full_task' || completedFullTask(run));
+    if (verified && (run.result === 'failed' || run.measurement?.status === 'missed' ||
+      run.checks.some(check => ['fail', 'error'].includes(check.result)))) return 'fail';
+    return 'unknown';
+  };
   const splits = {};
   for (const split of ['train', 'held-out']) {
     const pairs = input.pairs.filter((pair) => pair.split === split);
@@ -89,7 +98,15 @@ export function compareRuns(input, options = {}) {
         ? { status: 'available', baseline, candidate, delta: candidate - baseline }
         : { status: 'unavailable' };
     }
-    splits[split] = { pairs: pairs.length, qualityFloorMet: pairs.length > 0 && pairs.every((pair) => quality(pair.baseline) && quality(pair.candidate)), execution, metrics };
+    const transitions = { retained: 0, regressed: 0, recovered: 0, bothFailed: 0, unknown: 0 };
+    for (const pair of pairs) {
+      const a = outcome(pair.baseline), b = outcome(pair.candidate);
+      const key = a === 'unknown' || b === 'unknown' ? 'unknown'
+        : a === 'pass' && b === 'pass' ? 'retained'
+        : a === 'pass' ? 'regressed' : b === 'pass' ? 'recovered' : 'bothFailed';
+      transitions[key]++;
+    }
+    splits[split] = { pairs: pairs.length, qualityFloorMet: pairs.length > 0 && pairs.every((pair) => quality(pair.baseline) && quality(pair.candidate)), execution, metrics, transitions };
   }
   return { valid: true, diagnostics, baselineId: input.baselineId, candidateId: input.candidateId, splits };
 }
