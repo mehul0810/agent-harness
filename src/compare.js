@@ -16,7 +16,7 @@ export function compareRuns(input, options = {}) {
   if (!Number.isSafeInteger(now) || now < 0) reject('$options.now', 'Expected a non-negative epoch-millisecond integer.');
   const closed = (value, keys, path) => {
     if (!object(value)) { reject(path, 'Expected an object.'); return false; }
-    for (const key of Object.keys(value)) if (!keys.includes(key)) reject(`${path}.${key}`, 'Unknown field.');
+    for (const key of Object.keys(value)) if (!keys.includes(key)) reject(path, 'Unknown field.');
     return true;
   };
   if (!closed(input, ['schemaVersion', 'baselineId', 'candidateId', 'requiredChecks', 'pairs'], '$')) return { valid: false, diagnostics };
@@ -98,15 +98,39 @@ export function compareRuns(input, options = {}) {
         ? { status: 'available', baseline, candidate, delta: candidate - baseline }
         : { status: 'unavailable' };
     }
-    const transitions = { retained: 0, regressed: 0, recovered: 0, bothFailed: 0, unknown: 0 };
+    const transitions = emptyTransitions();
+    // Use indices so reports need not reproduce task descriptions or check text.
+    const byCheck = input.requiredChecks.map((_, index) => ({ index, ...emptyTransitions() }));
     for (const pair of pairs) {
       const a = outcome(pair.baseline), b = outcome(pair.candidate);
-      const key = a === 'unknown' || b === 'unknown' ? 'unknown'
-        : a === 'pass' && b === 'pass' ? 'retained'
-        : a === 'pass' ? 'regressed' : b === 'pass' ? 'recovered' : 'bothFailed';
-      transitions[key]++;
+      transitions[transition(a, b)]++;
+      const checkStates = (run, state) => {
+        const states = new Map();
+        if (state !== 'unknown') {
+          for (const check of run.checks) {
+            states.set(check.name, states.has(check.name) ? 'unknown' : check.result === 'pass' ? 'pass' : 'fail');
+          }
+        }
+        return states;
+      };
+      const before = checkStates(pair.baseline, a);
+      const after = checkStates(pair.candidate, b);
+      for (const row of byCheck) {
+        const name = input.requiredChecks[row.index];
+        row[transition(before.get(name), after.get(name))]++;
+      }
     }
-    splits[split] = { pairs: pairs.length, qualityFloorMet: pairs.length > 0 && pairs.every((pair) => quality(pair.baseline) && quality(pair.candidate)), execution, metrics, transitions };
+    splits[split] = { pairs: pairs.length, qualityFloorMet: pairs.length > 0 && pairs.every((pair) => quality(pair.baseline) && quality(pair.candidate)), execution, metrics, transitions, byCheck };
   }
   return { valid: true, diagnostics, baselineId: input.baselineId, candidateId: input.candidateId, splits };
+}
+
+function emptyTransitions() {
+  return { retained: 0, regressed: 0, recovered: 0, bothFailed: 0, unknown: 0 };
+}
+
+function transition(a, b) {
+  if (!a || !b || a === 'unknown' || b === 'unknown') return 'unknown';
+  return a === 'pass' ? (b === 'pass' ? 'retained' : 'regressed')
+    : (b === 'pass' ? 'recovered' : 'bothFailed');
 }

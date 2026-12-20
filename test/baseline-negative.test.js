@@ -4,7 +4,7 @@ import { mkdtemp, mkdir, rm, writeFile } from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
 import test from 'node:test';
-import { validateProject } from '../src/index.js';
+import { assessRunRequirements, diagnoseProject, validateProject } from '../src/index.js';
 
 const digest = (value) => createHash('sha256').update(value).digest('hex');
 const now = Date.parse('2026-10-08T00:00:00.000Z');
@@ -88,4 +88,42 @@ test('accepts an explicitly recorded metric with an inherited name', async () =>
     const result = await validateProject(path.join(fixture.root, 'agent-harness.config.json'), { now });
     assert.equal(result.ok, true, JSON.stringify(result.diagnostics));
   } finally { await fixture.close(); }
+});
+
+test('doctor preserves failures and ties impact to source, scenario and evidence', async t => {
+  const fixture = await baselineFixture(({ run, evidence }) => {
+    run.result = 'failed';
+    run.checks[0].result = 'fail';
+    evidence.testedScenarioSha256 = '0'.repeat(64);
+  });
+  t.after(fixture.close);
+  const config = path.join(fixture.root, 'agent-harness.config.json');
+  const original = await validateProject(config, { now });
+  const report = await diagnoseProject(config, { now, changed: ['source.md', 'scenario.md', 'evals/run-1.json', 'other.md'] });
+  assert.equal(report.exitCode, 1);
+  assert.deepEqual(report.diagnostics.map(d => d.code), original.diagnostics.map(d => d.code));
+  assert.ok(report.groups.some(g => g.state === 'failed'));
+  assert.ok(report.groups.some(g => g.state === 'stale'));
+  assert.deepEqual(report.summary.impact.baselines[0].files, ['source.md', 'scenario.md', 'evals/run-1.json']);
+  assert.deepEqual(report.summary.impact.unmapped, ['other.md']);
+  assert.equal(report.summary.impact.publicationValidationRequired, true);
+});
+
+test('adapter preflight checks measured outcomes, never admits replacement evidence', async t => {
+  const fixture = await baselineFixture(({ baseline, run }) => {
+    const assess = () => assessRunRequirements(baseline, run, { now });
+    assert.deepEqual(assess(), { meetsRequirements: true, admission: 'not-performed', diagnostics: [] });
+    delete run.metrics.input_tokens;
+    assert.equal(assess().diagnostics[0].code, 'BEHAVIOR_TELEMETRY_MISSING');
+    run.metrics.input_tokens = 101;
+    assert.equal(assess().diagnostics[0].code, 'BEHAVIOR_TELEMETRY_EXCEEDED');
+    run.metrics.input_tokens = 100;
+    run.checks[0].result = 'error';
+    assert.equal(assess().meetsRequirements, false);
+    run.checks[0].result = 'pass';
+    run.measurement.status = 'inconclusive';
+    assert.equal(assess().meetsRequirements, false);
+    assert.equal(assessRunRequirements({}, run).meetsRequirements, false);
+  });
+  t.after(fixture.close);
 });

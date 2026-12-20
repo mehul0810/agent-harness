@@ -11,6 +11,8 @@ See [continuity](docs/continuity.md) for checkpoint recovery and [delivery recei
 
 ## CLI
 
+[Diagnostics, impact, recovery and comparisons](docs/validation-workflow.md)
+
 Install it as a development dependency or run the local binary. Pin consumers to an exact reviewed commit rather than floating `main`. For example, the implementation revision reviewed for this guide is `3326bf098b0e327240ea1911944700c458633bc9`:
 
 ```sh

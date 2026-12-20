@@ -4,7 +4,8 @@ import { createHash } from 'node:crypto';
 import { EXIT_CODES } from './constants.js';
 import { validateConfigObject, validateRunRecordObject } from './contracts.js';
 import { diagnostic, failureResult, HarnessError } from './errors.js';
-import { resolveCliPath, resolveProjectFile, resolveProjectRoot } from './path-safety.js';
+import { baselineFiles, groupDiagnostics, impactPlan } from './diagnostics.js';
+import { assertPortableRelativePath, resolveCliPath, resolveProjectFile, resolveProjectRoot } from './path-safety.js';
 import { FILE_LIMITS, readRegularFile } from './bounded-read.js';
 
 export const PROJECT_CONTENT_TOTAL_LIMIT = 32 * 1024 * 1024;
@@ -18,14 +19,14 @@ function snapshotWords(snapshot) {
   return snapshot.words ??= countWords(snapshot.text);
 }
 
-async function readJsonFile(filePath, label) {
+export async function readJsonFile(filePath, label) {
   const limit = label === 'Configuration' ? FILE_LIMITS.configuration : FILE_LIMITS.runRecord;
   const bytes = await readRegularFile(filePath, limit, label);
 
   try {
     return JSON.parse(bytes.toString('utf8'));
-  } catch (error) {
-    throw new HarnessError(`${label} is not valid JSON: ${error.message}`, { code: 'JSON_INVALID', path: filePath });
+  } catch {
+    throw new HarnessError(`${label} is not valid JSON.`, { code: 'JSON_INVALID', path: filePath });
   }
 }
 
@@ -36,10 +37,7 @@ function projectReferences(config) {
   config.routeBudgets.forEach((route) => route.files.forEach((file) => references.add(file)));
   config.scenarios.forEach((scenario) => references.add(scenario.file));
   config.behaviorBaselines.forEach((baseline) => {
-    baseline.sourceFiles.forEach((file) => references.add(file));
-    baseline.scenario.files.forEach((file) => references.add(file));
-    baseline.scenario.fixtureFiles.forEach((file) => references.add(file));
-    references.add(baseline.evidence.runRecord);
+    baselineFiles(baseline).forEach(file => references.add(file));
   });
   return references;
 }
@@ -108,8 +106,8 @@ async function validateBehaviorBaseline(baseline, files, diagnostics, now, conte
   try {
     runBytes = await readRegularFile(runFile.path, FILE_LIMITS.runRecord, 'Run record');
     run = JSON.parse(runBytes.toString('utf8'));
-  } catch (error) {
-    diagnostics.push(diagnostic('BEHAVIOR_RUN_INVALID', `Behavior evidence for ${JSON.stringify(baseline.name)} is not valid JSON: ${error.message}`, {
+  } catch {
+    diagnostics.push(diagnostic('BEHAVIOR_RUN_INVALID', `Behavior evidence for ${JSON.stringify(baseline.name)} is unreadable or not valid JSON.`, {
       path: baseline.evidence.runRecord,
       baseline: baseline.name,
     }));
@@ -124,6 +122,22 @@ async function validateBehaviorBaseline(baseline, files, diagnostics, now, conte
   }
   if (!contract.valid) return;
 
+  checkRunRequirements(baseline, run, diagnostics, now);
+  return run;
+}
+
+// Consumers may preflight a sanitized adapter result before binding it to approved bytes.
+// Never substitute this for the source, scenario and run digests checked by validateProject.
+export function assessRunRequirements(baseline, run, { now = Date.now() } = {}) {
+  const config = validateConfigObject({ schemaVersion: 1, projectRoot: '.', behaviorBaselines: [baseline] });
+  const record = validateRunRecordObject(run);
+  const diagnostics = [...config.diagnostics, ...record.diagnostics];
+  if (!Number.isSafeInteger(now) || now < 0) diagnostics.push(diagnostic('INVALID_CLOCK', 'Invalid measurement clock.'));
+  if (!diagnostics.length) checkRunRequirements(config.value.behaviorBaselines[0], run, diagnostics, now);
+  return { meetsRequirements: diagnostics.length === 0, admission: 'not-performed', diagnostics };
+}
+
+function checkRunRequirements(baseline, run, diagnostics, now) {
   if (['met', 'missed', 'inconclusive'].includes(run.measurement?.status) && Date.parse(run.measurement.verifiedAt) > now) {
     diagnostics.push(diagnostic('BEHAVIOR_VERIFICATION_FUTURE', `Behavior run for ${JSON.stringify(baseline.name)} is verified in the future.`, { path: baseline.evidence.runRecord, baseline: baseline.name }));
   }
@@ -170,8 +184,19 @@ function contentReferences(config) {
   return references;
 }
 
-export async function validateProject(configPath, { now = Date.now() } = {}) {
-  const command = 'validate';
+export function validateProject(configPath, options) {
+  return inspectProject(configPath, 'validate', options);
+}
+
+export async function diagnoseProject(configPath, options = {}) {
+  const command = options.changed === undefined ? 'doctor' : 'impact';
+  const result = await inspectProject(configPath, command, options);
+  const behaviorCoverage = !result.summary ? 'unavailable'
+    : result.summary.behaviorBaselinesChecked ? 'configured-baselines-only' : 'not-configured';
+  return { ...result, behaviorCoverage, groups: groupDiagnostics(result.diagnostics) };
+}
+
+async function inspectProject(configPath, command, { now = Date.now(), changed } = {}) {
   try {
     if (!Number.isSafeInteger(now) || now < 0) throw new HarnessError('Validation clock must be a non-negative epoch-millisecond integer.', { code: 'USAGE_ERROR' });
     const resolvedConfig = await realpath(path.resolve(configPath));
@@ -182,6 +207,11 @@ export async function validateProject(configPath, { now = Date.now() } = {}) {
     }
 
     const config = contract.value;
+    let impact;
+    if (command === 'impact') {
+      if (!Array.isArray(changed) || !changed.length) throw new HarnessError('Specify changed paths.');
+      impact = impactPlan(config, new Set(changed.map(file => assertPortableRelativePath(file, 'Changed file'))));
+    }
     const projectRoot = await resolveProjectRoot(path.dirname(resolvedConfig), config.projectRoot);
     const files = new Map();
     const diagnostics = [];
@@ -285,7 +315,16 @@ export async function validateProject(configPath, { now = Date.now() } = {}) {
     }
 
     for (const baseline of config.behaviorBaselines) {
-      await validateBehaviorBaseline(baseline, files, diagnostics, now, contentBytes);
+      const start = diagnostics.length;
+      const run = await validateBehaviorBaseline(baseline, files, diagnostics, now, contentBytes);
+      if (command !== 'validate' && run) {
+        for (let i = start; i < diagnostics.length; i++) {
+          const item = diagnostics[i];
+          if (item.code === 'BEHAVIOR_RUN_NOT_SUCCESSFUL' && run.result === 'failed') item.outcome = 'failed';
+          if (item.code === 'BEHAVIOR_MEASUREMENT_UNVERIFIED' && run.measurement?.status === 'missed') item.outcome = 'failed';
+          if (item.code === 'BEHAVIOR_CHECK_SET_INVALID' && run.checks.some(c => c.result !== 'pass')) item.outcome = 'failed';
+        }
+      }
     }
 
     return {
@@ -296,6 +335,7 @@ export async function validateProject(configPath, { now = Date.now() } = {}) {
       warnings,
       summary: {
         projectRoot,
+        ...(impact ? { impact } : {}),
         filesChecked: files.size,
         scenariosChecked: config.scenarios.length,
         behaviorBaselinesChecked: config.behaviorBaselines.length,

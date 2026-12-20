@@ -2,12 +2,19 @@ import path from 'node:path';
 import { EXIT_CODES, VERSION } from './constants.js';
 import { failureResult, HarnessError } from './errors.js';
 import { initProject } from './init.js';
-import { planContext, validateProject, validateRunFile } from './validate.js';
+import { readContinuityRecovery } from './continuity.js';
+import { compareRuns } from './compare.js';
+import { resolveCliPath } from './path-safety.js';
+import { diagnoseProject, readJsonFile, planContext, validateProject, validateRunFile } from './validate.js';
 
 const HELP = `agent-harness ${VERSION}
 
 Usage:
   agent-harness validate --config <path> [--json]
+  agent-harness doctor --config <path> [--json]
+  agent-harness impact --config <path> --changed <relative-file> [--changed ...] [--json]
+  agent-harness resume --file <checkpoint> --session <id> --workspace <hash> --head <sha> --branch <name> [--json]
+  agent-harness compare --file <paired-runs.json> [--json]
   agent-harness plan-context --config <path> --route <name> [--json]
   agent-harness validate-run --file <path> [--json]
   agent-harness init --type <skills|loop|docs> --dir <path> [--json]
@@ -31,14 +38,15 @@ function parseOptions(args, allowed) {
     if (!name.startsWith('--') || !allowed.has(name)) {
       throw new HarnessError(`Unknown option: ${name}`, { code: 'USAGE_ERROR' });
     }
-    if (options[name] !== undefined) {
+    if (name !== '--changed' && options[name] !== undefined) {
       throw new HarnessError(`Option may only be provided once: ${name}`, { code: 'USAGE_ERROR' });
     }
     const value = args[index + 1];
     if (value === undefined || value.startsWith('--')) {
       throw new HarnessError(`Option requires a value: ${name}`, { code: 'USAGE_ERROR' });
     }
-    options[name] = value;
+    if (name === '--changed') (options[name] ??= []).push(value);
+    else options[name] = value;
     index += 1;
   }
   return options;
@@ -66,6 +74,38 @@ export async function executeCli(argv, { cwd = process.cwd() } = {}) {
   if (!command) return { ...usageFailure('A command is required.'), text: HELP, json };
 
   try {
+    if (command === 'doctor' || command === 'impact') {
+      const names = command === 'doctor' ? ['--config'] : ['--config', '--changed'];
+      const options = parseOptions(args.slice(1), new Set(names));
+      requireOptions(options, names);
+      return { ...(await diagnoseProject(path.resolve(cwd, options['--config']), { changed: options['--changed'] })), json };
+    }
+
+    if (command === 'resume') {
+      const names = ['--file', '--session', '--workspace', '--head', '--branch'];
+      const options = parseOptions(args.slice(1), new Set(names));
+      requireOptions(options, names);
+      await resolveCliPath(cwd, options['--file']);
+      const expected = {
+        sessionId: options['--session'], workspaceId: options['--workspace'],
+        branch: options['--branch'], head: options['--head'], modelId: null, now: Date.now(),
+      };
+      const result = await readContinuityRecovery({ projectRoot: cwd, file: options['--file'], expected });
+      const exitCode = result.ok ? EXIT_CODES.OK
+        : result.status === 'invalid' ? EXIT_CODES.INVALID_INPUT : EXIT_CODES.VALIDATION_FAILED;
+      return { ...result, command, json, exitCode };
+    }
+
+    if (command === 'compare') {
+      const options = parseOptions(args.slice(1), new Set(['--file']));
+      requireOptions(options, ['--file']);
+      const file = await resolveCliPath(cwd, options['--file'], { mustExist: true });
+      const comparison = compareRuns(await readJsonFile(file, 'Paired runs'));
+      if (!comparison.valid) return { command, json, ok: false, exitCode: EXIT_CODES.INVALID_INPUT,
+        diagnostics: comparison.diagnostics.map(item => ({ ...item, code: 'INVALID_COMPARISON', severity: 'error' })) };
+      return { command, json, ok: true, exitCode: EXIT_CODES.OK, diagnostics: [], summary: comparison };
+    }
+
     if (command === 'validate') {
       const options = parseOptions(args.slice(1), new Set(['--config']));
       requireOptions(options, ['--config']);
@@ -103,6 +143,10 @@ export function formatCliResult(result) {
     return `${JSON.stringify(output)}\n`;
   }
 
+  if (result.groups || result.command === 'resume' || result.command === 'compare') {
+    const { json, ...report } = result;
+    return JSON.stringify(report, null, 2) + '\n';
+  }
   if (result.text) return `${result.text}\n`;
   if (result.command === 'plan-context' && result.summary) {
     const { route, files, actualWords, maxWords, headroomWords } = result.summary;

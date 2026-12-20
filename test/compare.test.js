@@ -186,3 +186,36 @@ test('separates quality from execution comparability and does not combine mixed 
   input.pairs[0].execution.candidate = 'not a fingerprint';
   assert.equal(compareRuns(input).valid, false);
 });
+
+test('per-check comparison exposes offsetting regressions without scoring absent checks', () => {
+  const input = fixture();
+  input.requiredChecks.push('access', 'absent');
+  const { baseline, candidate } = input.pairs[0];
+  baseline.result = candidate.result = 'failed';
+  baseline.checks.push({ name: 'access', result: 'fail' });
+  candidate.checks[0].result = 'fail';
+  candidate.checks.push({ name: 'access', result: 'pass' });
+  const split = compareRuns(input).splits['held-out'];
+  assert.equal(split.transitions.bothFailed, 1);
+  assert.equal(split.byCheck[0].regressed, 1);
+  assert.equal(split.byCheck[1].recovered, 1);
+  assert.equal(split.byCheck[2].unknown, 1);
+  assert.equal(split.qualityFloorMet, false);
+});
+
+test('compare command distinguishes a valid report from task success', async t => {
+  const fs = await import('node:fs/promises');
+  const { tmpdir } = await import('node:os');
+  const { join } = await import('node:path');
+  const { executeCli } = await import('../src/index.js');
+  const cwd = await fs.mkdtemp(join(tmpdir(), 'harness-compare-'));
+  t.after(() => fs.rm(cwd, { recursive: true, force: true }));
+  const input = fixture();
+  input.pairs[0].candidate.checks[0].result = 'fail';
+  input.pairs[0].candidate.result = 'failed';
+  await fs.writeFile(join(cwd, 'paired.json'), JSON.stringify(input));
+  const report = await executeCli(['compare', '--file', 'paired.json'], { cwd });
+  assert.equal(report.exitCode, 0);
+  assert.equal(report.summary.splits['held-out'].qualityFloorMet, false);
+  assert.equal(report.summary.splits['held-out'].byCheck[0].regressed, 1);
+});
