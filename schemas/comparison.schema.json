@@ -36,7 +36,11 @@
             "output_tokens": { "$ref": "#/$defs/count" },
             "context_tokens_peak": { "$ref": "#/$defs/count" },
             "tool_calls": { "$ref": "#/$defs/count" },
-            "retry_count": { "$ref": "#/$defs/count" }
+            "retry_count": { "$ref": "#/$defs/count" },
+            "repeated_reads": { "$ref": "#/$defs/count" },
+            "redundant_calls": { "$ref": "#/$defs/count" },
+            "rework_count": { "$ref": "#/$defs/count" },
+            "recovery_tokens": { "$ref": "#/$defs/count" }
           } }
         } }
       ]

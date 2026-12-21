@@ -68,3 +68,21 @@ export function retrieveLogEvidence(envelope, original, expected, now) {
   if (hash(original) !== expected.sha256) throw new Error('Evidence unavailable or integrity mismatch');
   return original;
 }
+
+// A deterministic intermediate is reusable only under a newly computed binding.
+// Deliberately exclude outcome, authority, runtime, visual and release checks.
+export function staticEvidenceKey(binding) {
+  const fields = ['repository', 'inputs', 'environment', 'producer', 'configuration'];
+  if (!binding || Object.keys(binding).length !== fields.length + 1 ||
+      !Object.hasOwn(binding, 'kind') ||
+      !['inventory', 'dependency-map', 'static-analysis', 'asset-metadata'].includes(binding.kind) ||
+      !fields.every(key => Object.hasOwn(binding, key) && typeof binding[key] === 'string' &&
+        /^[a-f0-9]{64}$/.test(binding[key]))) throw new TypeError('Invalid static input binding');
+  return 'static-v1:' + hash(JSON.stringify([binding.kind, ...fields.map(key => binding[key])]));
+}
+
+export function reuseStaticEvidence(binding, envelope, original, trustedReceipt, now) {
+  const source = staticEvidenceKey(binding);
+  if (trustedReceipt?.source !== source) throw new Error('Inputs changed; recompute');
+  return retrieveLogEvidence(envelope, original, trustedReceipt, now);
+}

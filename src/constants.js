@@ -11,3 +11,5 @@ export const EXIT_CODES = Object.freeze({
 
 export const OUTCOME_VALUES = Object.freeze(['succeeded', 'no-op', 'blocked', 'failed', 'escalated']);
 export const CHECK_RESULT_VALUES = Object.freeze(['pass', 'fail', 'error']);
+
+export const RUN_COUNTERS = Object.freeze(['input_tokens', 'cached_input_tokens', 'output_tokens', 'context_tokens_peak', 'tool_calls', 'retry_count', 'repeated_reads', 'redundant_calls', 'rework_count', 'recovery_tokens']);

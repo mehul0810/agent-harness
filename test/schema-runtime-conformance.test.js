@@ -66,7 +66,7 @@ test('Ajv 2020 schemas and public runtime validators agree on config/run boundar
   }
 
   const runCases = [['valid signed generic metric', validRun(), true]];
-  for (const name of ['input_tokens', 'cached_input_tokens', 'output_tokens', 'context_tokens_peak', 'tool_calls', 'retry_count']) {
+  for (const name of ['input_tokens', 'cached_input_tokens', 'output_tokens', 'context_tokens_peak', 'tool_calls', 'retry_count', 'repeated_reads', 'redundant_calls', 'rework_count', 'recovery_tokens']) {
     for (const bad of [-1, 1.5, Number.MAX_SAFE_INTEGER + 1]) {
       runCases.push([`${name}=${bad}`, { ...validRun(), metrics: { ...validRun().metrics, [name]: bad } }, false]);
     }

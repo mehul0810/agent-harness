@@ -42,3 +42,20 @@ report labels each split `matched-fingerprints`, `cross-condition`, or
 `unverified`. Explicitly cross-condition splits suppress aggregate deltas;
 legacy inputs remain descriptive and unverified. A match checks supplied
 fingerprints, not the truth of the captured settings or the quality of the work.
+
+### Fidelity before savings
+
+Freeze the mandatory checks before either arm. Include the actual target, independent
+artifact review, denied access and domain-specific fidelity where applicable. Compare
+the same brief, inputs, settings and budgets. Keep negative controls and rework.
+Never drop a failed pair. A faster preview is not a verified task.
+
+The compare command's per-split `efficiency` requires matched execution fingerprints,
+both quality floors, complete task intervals and measured input, cached input and
+output. Total tokens include cached input once, not twice. First pass means a
+verified task with zero recorded retries; incomplete retry telemetry gives null.
+Optional counters: `repeated_reads` (unchanged input), `redundant_calls` (same
+operation and evidence without progress), `rework_count` (correction cycles),
+`recovery_tokens` (subset spent recovering, never added to totals). Keep legitimate
+verification distinct from waste. Do not infer price, rollout eligibility or
+quality from these figures. Require independent held-out review before adoption.

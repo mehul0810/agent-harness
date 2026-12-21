@@ -219,3 +219,45 @@ test('compare command distinguishes a valid report from task success', async t =
   assert.equal(report.summary.splits['held-out'].qualityFloorMet, false);
   assert.equal(report.summary.splits['held-out'].byCheck[0].regressed, 1);
 });
+
+test('efficiency distinguishes full verified work from cheap incomplete work', () => {
+  const data = fixture();
+  const pair = data.pairs[0];
+  pair.execution = { baseline: 'a'.repeat(64), candidate: 'a'.repeat(64) };
+  const report = () => compareRuns(data).splits['held-out'].efficiency;
+  assert.equal(report().reason, 'usage');
+  pair.baseline.metrics = { input_tokens: 100, cached_input_tokens: 60, output_tokens: 20, retry_count: 0 };
+  pair.candidate.metrics = { input_tokens: 70, cached_input_tokens: 30, output_tokens: 10, retry_count: 1 };
+  assert.deepEqual(report(), { status: 'available',
+    baseline: { tokensPerVerifiedTask: 120, uncachedInput: 40, firstPassCount: 1 },
+    candidate: { tokensPerVerifiedTask: 80, uncachedInput: 40, firstPassCount: 0 } });
+  delete pair.candidate.metrics.retry_count;
+  assert.equal(report().baseline.firstPassCount, null);
+  pair.candidate.metrics.input_tokens = Number.MAX_SAFE_INTEGER;
+  assert.equal(report().reason, 'overflow');
+  pair.candidate.metrics.input_tokens = 70;
+  data.requiredChecks.push('held-out render');
+  assert.equal(report().reason, 'quality');
+  for (const run of [pair.baseline, pair.candidate]) run.checks.push({ name: 'held-out render', result: 'pass' });
+  pair.candidate.checks[1].result = 'fail';
+  pair.candidate.result = 'failed';
+  assert.equal(report().reason, 'quality');
+  pair.candidate.checks[1].result = 'pass';
+  pair.candidate.result = 'succeeded';
+  pair.candidate.durationScope = 'partial_observation_window';
+  assert.equal(report().reason, 'full-task');
+  delete pair.execution;
+  assert.equal(report().reason, 'execution');
+});
+
+test('recovery is a subset, not additive usage or a substitute for missing telemetry', () => {
+  const data = fixture();
+  const metrics = data.pairs[0].candidate.metrics;
+  Object.assign(metrics, { input_tokens: 10, output_tokens: 5, recovery_tokens: 15 });
+  assert.equal(compareRuns(data).valid, true);
+  metrics.recovery_tokens++;
+  assert.equal(compareRuns(data).valid, false);
+  delete metrics.input_tokens;
+  assert.equal(compareRuns(data).valid, true);
+  assert.equal(compareRuns(data).splits['held-out'].efficiency.status, 'unavailable');
+});

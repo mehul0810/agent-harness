@@ -32,7 +32,11 @@
         "output_tokens": { "$ref": "#/$defs/counter" },
         "context_tokens_peak": { "$ref": "#/$defs/counter" },
         "tool_calls": { "$ref": "#/$defs/counter" },
-        "retry_count": { "$ref": "#/$defs/counter" }
+        "retry_count": { "$ref": "#/$defs/counter" },
+        "repeated_reads": { "$ref": "#/$defs/counter" },
+        "redundant_calls": { "$ref": "#/$defs/counter" },
+        "rework_count": { "$ref": "#/$defs/counter" },
+        "recovery_tokens": { "$ref": "#/$defs/counter" }
       }
     },
     "tags": {

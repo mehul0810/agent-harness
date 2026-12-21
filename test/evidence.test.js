@@ -56,3 +56,23 @@ test('malformed Unicode cannot collide through UTF-8 replacement', () => {
   assert.throws(() => retrieveLogEvidence(e, '\uD800', expected(e), now));
   assert.equal(retrieveLogEvidence(e, '\uFFFD', expected(e), now), '\uFFFD');
 });
+
+test('only original static evidence under the same complete live binding can be reused', async () => {
+  const { staticEvidenceKey, reuseStaticEvidence } = await import('../src/index.js');
+  const fields = ['repository', 'inputs', 'environment', 'producer', 'configuration'];
+  const binding = { kind: 'asset-metadata', ...Object.fromEntries(fields.map(k => [k, 'a'.repeat(64)])) };
+  const source = staticEvidenceKey(binding);
+  const e = pack('inventory', { source });
+  const reuse = (current, text = 'inventory', time = now) =>
+    reuseStaticEvidence(current, e, text, expected(e), time);
+  assert.equal(reuse(binding), 'inventory');
+  for (const k of fields) {
+    assert.throws(() => reuse({ ...binding, [k]: 'b'.repeat(64) }), /recompute/);
+    assert.throws(() => reuse({ ...binding, [k]: undefined }));
+  }
+  for (const kind of ['runtime', 'visual', 'permission', 'release', 'inventory']) {
+    assert.throws(() => reuse({ ...binding, kind }));
+  }
+  assert.throws(() => reuse(binding, 'modified'), /integrity/);
+  assert.throws(() => reuse(binding, 'inventory', options.expiresAt), /expired/);
+});

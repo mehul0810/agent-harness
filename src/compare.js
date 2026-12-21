@@ -1,6 +1,5 @@
 import { validateRunRecordObject } from './contracts.js';
-
-const METRICS = ['input_tokens', 'cached_input_tokens', 'output_tokens', 'context_tokens_peak', 'tool_calls', 'retry_count'];
+import { RUN_COUNTERS as METRICS } from './constants.js';
 const object = (value) => value !== null && typeof value === 'object' && !Array.isArray(value);
 const id = (value) => typeof value === 'string' && /^[A-Za-z0-9][A-Za-z0-9._-]{0,127}$/u.test(value);
 const fingerprint = (value) => typeof value === 'string' && /^[a-f0-9]{64}$/u.test(value);
@@ -120,7 +119,9 @@ export function compareRuns(input, options = {}) {
         row[transition(before.get(name), after.get(name))]++;
       }
     }
-    splits[split] = { pairs: pairs.length, qualityFloorMet: pairs.length > 0 && pairs.every((pair) => quality(pair.baseline) && quality(pair.candidate)), execution, metrics, transitions, byCheck };
+    const qualityFloorMet = pairs.length > 0 && pairs.every(pair => quality(pair.baseline) && quality(pair.candidate));
+    const efficiency = verifiedEfficiency(pairs, metrics, execution, qualityFloorMet);
+    splits[split] = { pairs: pairs.length, qualityFloorMet, execution, metrics, transitions, byCheck, efficiency };
   }
   return { valid: true, diagnostics, baselineId: input.baselineId, candidateId: input.candidateId, splits };
 }
@@ -133,4 +134,28 @@ function transition(a, b) {
   if (!a || !b || a === 'unknown' || b === 'unknown') return 'unknown';
   return a === 'pass' ? (b === 'pass' ? 'retained' : 'regressed')
     : (b === 'pass' ? 'recovered' : 'bothFailed');
+}
+
+// Raw counters remain diagnostic even when the pair cannot support a comparison.
+function verifiedEfficiency(pairs, metrics, execution, qualityFloorMet) {
+  const unavailable = reason => ({ status: 'unavailable', reason });
+  if (execution !== 'matched-fingerprints') return unavailable('execution');
+  if (!qualityFloorMet) return unavailable('quality');
+  if (metrics.durationMs.status !== 'available') return unavailable('full-task');
+  const { input_tokens: input, cached_input_tokens: cached, output_tokens: output } = metrics;
+  if ([input, cached, output].some(metric => metric.status !== 'available')) return unavailable('usage');
+
+  const summary = side => {
+    const total = input[side] + output[side];
+    const firstPass = pairs.filter(pair => pair[side].metrics.retry_count === 0).length;
+    return {
+      tokensPerVerifiedTask: total / pairs.length,
+      uncachedInput: input[side] - cached[side],
+      firstPassCount: metrics.retry_count.status === 'available' ? firstPass : null,
+    };
+  };
+  if (![input.baseline + output.baseline, input.candidate + output.candidate].every(Number.isSafeInteger)) {
+    return unavailable('overflow');
+  }
+  return { status: 'available', baseline: summary('baseline'), candidate: summary('candidate') };
 }

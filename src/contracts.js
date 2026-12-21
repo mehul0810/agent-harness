@@ -1,4 +1,4 @@
-import { CHECK_RESULT_VALUES, OUTCOME_VALUES } from './constants.js';
+import { CHECK_RESULT_VALUES, OUTCOME_VALUES, RUN_COUNTERS } from './constants.js';
 import { diagnostic } from './errors.js';
 
 const CONFIG_KEYS = new Set([
@@ -345,11 +345,15 @@ export function validateRunRecordObject(input) {
   if (!isObject(input.metrics)) {
     add(diagnostics, '$.metrics', 'Expected an object of finite numbers.');
   } else {
-    const counters = new Set(['input_tokens', 'cached_input_tokens', 'output_tokens', 'context_tokens_peak', 'tool_calls', 'retry_count']);
+    const counters = new Set(RUN_COUNTERS);
     for (const [name, value] of Object.entries(input.metrics)) {
       if (!SAFE_ID.test(name)) add(diagnostics, `$.metrics.${name}`, 'Metric name is not portable.');
       if (typeof value !== 'number' || !Number.isFinite(value)) add(diagnostics, `$.metrics.${name}`, 'Expected a finite number.');
       else if (counters.has(name) && (!Number.isSafeInteger(value) || value < 0)) add(diagnostics, `$.metrics.${name}`, 'Expected a non-negative safe integer count.');
+    }
+    const { input_tokens, output_tokens, recovery_tokens } = input.metrics;
+    if ([input_tokens, output_tokens, recovery_tokens].every(Number.isSafeInteger) && recovery_tokens > input_tokens + output_tokens) {
+      add(diagnostics, "$.metrics.recovery_tokens", "Recovery cannot exceed total input and output tokens.");
     }
     if (input.metrics.cached_input_tokens !== undefined && input.metrics.input_tokens !== undefined && input.metrics.cached_input_tokens > input.metrics.input_tokens) add(diagnostics, '$.metrics.cached_input_tokens', 'Cached input cannot exceed total input tokens.');
   }

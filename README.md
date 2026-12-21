@@ -151,3 +151,5 @@ spending, dispatch or adoption authority; proposal descriptors are not installed
 configuration. Existing run records continue to exclude model IDs and payloads.
 Use `assessContextBudget` for actual model-bound session headroom independently
 of a task's model suitability; its proportional behavior is preserved.
+
+See [static evidence reuse](docs/static-evidence.md) for binding and invalidation.
