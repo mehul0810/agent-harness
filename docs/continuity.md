@@ -16,6 +16,12 @@ rotates checkpoints; this package is read-only.
   data remains invalid. The strict reader below is unchanged. Retrieval does not
   revive an approval, completed proof or current-state claim.
 
+- `readAnchoredJobRecovery({ projectRoot, file, expected, anchor })` is an opt-in
+  durable-job historical retrieval adapter. Unlike the session-only readers, it
+  can recover a prior-session checkpoint when the trusted host independently
+  retained a stable job-to-checkpoint byte anchor. It always returns
+  `ok: false` even for an intact same-session/current-revision checkpoint.
+
 - `validateContinuityCheckpoint(value)` checks the closed v1 schema and bounded
   semantics. Schema: `@mehul0810/agent-harness/schemas/continuity`.
 - `assessContinuityCheckpoint(value, expected)` compares current caller-observed
@@ -56,6 +62,41 @@ const result = assessContextBudget({
   usedTokens: 70000, reserveTokens: 5000, nextPhaseTokens: 8000,
 }); // checkpoint-before-expansion; numbers are synthetic, not model limits
 ```
+
+## Anchored job recovery after a worker/session change
+
+Retain the original checkpoint bytes and evidence in the existing private task
+store. Independently retain the following closed anchor (not in the candidate
+writer's editable checkpoint or adjacent assertion):
+
+```js
+const anchor = {
+  jobId: 'durable-host-job-id',
+  workspaceId: '...64 lowercase hex characters...',
+  checkpointId: 'original-checkpoint-id',
+  checkpointSha256: '...sha256 of exact checkpoint bytes...',
+};
+```
+
+The host supplies `expected` with the same independently observed durable
+`jobId` plus the usual current session, workspace, HEAD, branch, model and
+numeric UTC now fields. Do not derive current observations or the trusted anchor
+from the file being judged. The adapter checks anchor/current job-workspace
+identity, exact checkpoint byte hash, checkpoint ID/workspace, validated
+checkpoint shape and every bounded evidence digest, then allows historical
+retrieval across session or revision changes (or expiry). It rejects future
+timestamps, other jobs/workspaces, invalid/missing/changed bytes and escaping
+paths. The shape of the existing checkpoint file is unchanged.
+
+An intact result is `historical`, `retrievable: true`, `ok: false`, with
+`JOB_RECOVERY_REVALIDATION_REQUIRED`. Never interpret it as a current progress
+claim, permission, completion or execution/release verdict. Reacquire the
+actual current repository/worktree, pending effects, active workers,
+cancellation status and per-operation authority from the current trusted host
+before any continuation. The caller owns job identity, anchor integrity,
+storage, execution, cancellation and reconciliation. A freshly computed
+candidate-file digest is not an independent anchor. Neither this adapter nor
+the existing session readers schedule or execute anything.
 
 ## Checkpoint Contents
 

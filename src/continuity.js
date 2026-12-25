@@ -18,6 +18,14 @@ const shape = (value, keys) => object(value) && Object.keys(value).length === ke
 const timestamp = value => typeof value === 'string' && Number.isFinite(Date.parse(value))
   && new Date(value).toISOString() === value;
 const model = value => value === null || (typeof value === 'string' && MODEL.test(value));
+const observedKeys = ['sessionId', 'workspaceId', 'head', 'branch', 'modelId', 'now'];
+const validObservation = expected => shape(expected, observedKeys)
+  && typeof expected.sessionId === 'string' && ID.test(expected.sessionId)
+  && typeof expected.workspaceId === 'string' && HASH.test(expected.workspaceId)
+  && typeof expected.head === 'string' && HEAD.test(expected.head)
+  && text(expected.branch, 200) && model(expected.modelId)
+  && Number.isSafeInteger(expected.now) && expected.now >= 0;
+const digest = bytes => crypto.createHash('sha256').update(bytes).digest('hex');
 
 /** Validate bounded task data. Valid shape does not confer authority or factual truth. */
 export function validateContinuityCheckpoint(value) {
@@ -75,11 +83,7 @@ export function assessContinuityCheckpoint(value, expected) {
   const result = validateContinuityCheckpoint(value);
   if (!result.ok) return { ...result, status: 'invalid', warnings: [] };
   try {
-    if (!shape(expected, ['sessionId', 'workspaceId', 'head', 'branch', 'modelId', 'now'])
-      || typeof expected.sessionId !== 'string' || !ID.test(expected.sessionId)
-      || typeof expected.workspaceId !== 'string' || !HASH.test(expected.workspaceId)
-      || typeof expected.head !== 'string' || !HEAD.test(expected.head)
-      || !text(expected.branch, 200) || !model(expected.modelId) || !Number.isSafeInteger(expected.now) || expected.now < 0) {
+    if (!validObservation(expected)) {
       return { ok: false, status: 'invalid', diagnostics: [issue('CHECKPOINT_OBSERVATION', '$')], warnings: [] };
     }
     const diagnostics = [];
@@ -118,6 +122,16 @@ async function readBounded(root, relative, limit) {
   } finally { await handle.close(); }
 }
 
+async function evidenceMatches(root, evidence) {
+  let total = 0;
+  for (const item of evidence) {
+    const bytes = await readBounded(root, item.path, 1048576);
+    total += bytes.length;
+    if (total > 8388608 || digest(bytes) !== item.sha256) return false;
+  }
+  return true;
+}
+
 /** Read-only adapter; no transcript access, shell, network, or checkpoint writes. */
 export async function readContinuityCheckpoint(input) {
   return readCheckpoint(input, false);
@@ -146,13 +160,8 @@ async function readCheckpoint(input, recovery) {
       && result.diagnostics.every(d => d.code === 'CHECKPOINT_STALE'
         || (d.code === 'CHECKPOINT_IDENTITY_MISMATCH' && ['head', 'branch'].includes(d.path)));
     if (!result.ok && !historical) return result;
-    let total = 0;
-    for (const item of value.evidence) {
-      const bytes = await readBounded(root, item.path, 1048576);
-      total += bytes.length;
-      if (total > 8388608 || crypto.createHash('sha256').update(bytes).digest('hex') !== item.sha256) {
-        return { ok: false, status: 'stale', diagnostics: [issue('CHECKPOINT_EVIDENCE_MISMATCH', 'evidence')], warnings: [] };
-      }
+    if (!await evidenceMatches(root, value.evidence)) {
+      return { ok: false, status: 'stale', diagnostics: [issue('CHECKPOINT_EVIDENCE_MISMATCH', 'evidence')], warnings: [] };
     }
     if (historical) return { ...result, ok: false, status: 'historical', retrievable: true };
     return recovery ? { ...result, retrievable: true } : result;
@@ -161,6 +170,74 @@ async function readCheckpoint(input, recovery) {
       return { ok: false, status: 'absent', retrievable: false, diagnostics: [issue('CHECKPOINT_ABSENT', '$')], warnings: [] };
     }
     return { ok: false, status: 'invalid', diagnostics: [issue('CHECKPOINT_UNAVAILABLE', '$')], warnings: [] };
+  }
+}
+
+/**
+ * Recover a private checkpoint across runtime sessions only when the trusted
+ * caller independently retained the durable job-to-checkpoint byte anchor.
+ * This is intentionally historical even when the prior and current sessions
+ * happen to match. It never grants authority or certifies present state.
+ */
+export async function readAnchoredJobRecovery(input) {
+  const refuse = (code, status = 'invalid', at = '$') => ({
+    ok: false, status, retrievable: false, diagnostics: [issue(code, at)], warnings: [],
+  });
+  let rootResolved = false;
+  let checkpointRead = false;
+  try {
+    if (!shape(input, ['projectRoot', 'file', 'expected', 'anchor'])
+      || !shape(input.expected, ['jobId', ...observedKeys])
+      || !shape(input.anchor, ['jobId', 'workspaceId', 'checkpointId', 'checkpointSha256'])) {
+      return refuse('JOB_RECOVERY_OBSERVATION');
+    }
+    const { jobId, ...expected } = input.expected;
+    const anchor = { ...input.anchor };
+    if (typeof jobId !== 'string' || !ID.test(jobId) || !validObservation(expected)
+      || /[\r\n]/u.test(expected.branch) || !text(input.file, 512)
+      || typeof anchor.jobId !== 'string' || !ID.test(anchor.jobId)
+      || typeof anchor.workspaceId !== 'string' || !HASH.test(anchor.workspaceId)
+      || typeof anchor.checkpointId !== 'string' || !ID.test(anchor.checkpointId)
+      || typeof anchor.checkpointSha256 !== 'string' || !HASH.test(anchor.checkpointSha256)) {
+      return refuse('JOB_RECOVERY_OBSERVATION');
+    }
+    // Reject mismatched jobs/workspaces before opening candidate-owned files.
+    if (anchor.jobId !== jobId || anchor.workspaceId !== expected.workspaceId) {
+      return refuse('JOB_RECOVERY_IDENTITY_MISMATCH', 'stale');
+    }
+    const root = await realpath(input.projectRoot);
+    if (!(await stat(root)).isDirectory()) throw new Error('project root is not a directory');
+    rootResolved = true;
+    const bytes = await readBounded(root, input.file, 32768);
+    checkpointRead = true;
+    if (digest(bytes) !== anchor.checkpointSha256) {
+      return refuse('JOB_RECOVERY_CHECKPOINT_MISMATCH', 'stale');
+    }
+    const value = JSON.parse(new TextDecoder('utf-8', { fatal: true }).decode(bytes));
+    const result = assessContinuityCheckpoint(value, expected);
+    if (result.status === 'invalid') return { ...result, retrievable: false };
+    if (value.checkpointId !== anchor.checkpointId || value.workspaceId !== anchor.workspaceId) {
+      return refuse('JOB_RECOVERY_IDENTITY_MISMATCH', 'stale');
+    }
+    // Cross-session retrieval is the sole new capability. Never allow future
+    // checkpoints or workspace mismatches; revision drift/expiry is historical.
+    if (expected.now < Date.parse(value.updatedAt)
+      || !result.diagnostics.every(d => d.code === 'CHECKPOINT_STALE'
+        || (d.code === 'CHECKPOINT_IDENTITY_MISMATCH' && ['sessionId', 'head', 'branch'].includes(d.path)))) {
+      return { ...result, ok: false, status: 'stale', retrievable: false };
+    }
+    if (!await evidenceMatches(root, value.evidence)) {
+      return refuse('CHECKPOINT_EVIDENCE_MISMATCH', 'stale', 'evidence');
+    }
+    return {
+      ...result, ok: false, status: 'historical', retrievable: true,
+      diagnostics: [...result.diagnostics, issue('JOB_RECOVERY_REVALIDATION_REQUIRED', '$')],
+    };
+  } catch (error) {
+    if (rootResolved && !checkpointRead && error?.code === 'ENOENT') {
+      return refuse('CHECKPOINT_ABSENT', 'absent');
+    }
+    return refuse('CHECKPOINT_UNAVAILABLE');
   }
 }
 
